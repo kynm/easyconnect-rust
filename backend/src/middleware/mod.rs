@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 static LOGIN_BUCKETS: OnceLock<Mutex<HashMap<String, Vec<Instant>>>> = OnceLock::new();
 
-/// Rate-limit `POST /api/v1/auth/login` to 5 attempts per client IP per 10 minutes.
+/// Rate-limit `POST /api/v1/auth/login` to 5 failed attempts per client IP per 10 minutes.
 pub async fn auth_rate_limit(req: Request, next: Next) -> Response {
     if req.method() == Method::POST && req.uri().path() == "/api/v1/auth/login" {
         let client_key = req
@@ -27,13 +27,24 @@ pub async fn auth_rate_limit(req: Request, next: Next) -> Response {
         let window = Duration::from_secs(600);
         let buckets = LOGIN_BUCKETS.get_or_init(|| Mutex::new(HashMap::new()));
         if let Ok(mut map) = buckets.lock() {
-            let entry = map.entry(client_key).or_default();
+            let entry = map.entry(client_key.clone()).or_default();
             entry.retain(|t| now.duration_since(*t) < window);
             if entry.len() >= 5 {
                 return AppError::TooManyRequests.into_response();
             }
-            entry.push(now);
         }
+
+        let res = next.run(req).await;
+        if let Ok(mut map) = buckets.lock() {
+            if res.status().is_success() {
+                map.remove(&client_key);
+            } else {
+                let entry = map.entry(client_key).or_default();
+                entry.retain(|t| now.duration_since(*t) < window);
+                entry.push(now);
+            }
+        }
+        return res;
     }
     next.run(req).await
 }
