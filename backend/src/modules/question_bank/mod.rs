@@ -3,11 +3,14 @@ use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::extract::{Path, Query, State};
-use axum::routing::{delete, get};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::FromRow;
+use std::collections::HashSet;
 use utoipa::ToSchema;
 use validator::Validate;
 
@@ -15,10 +18,22 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/question-banks", get(list_banks).post(create_bank))
         .route(
+            "/api/v1/question-groups",
+            get(list_groups).post(create_group),
+        )
+        .route(
             "/api/v1/questions",
             get(list_questions).post(create_question),
         )
         .route("/api/v1/questions/{public_id}", delete(delete_question))
+        .route(
+            "/api/v1/exam-imports",
+            get(list_exam_imports).post(stage_exam_import),
+        )
+        .route(
+            "/api/v1/exam-imports/{public_id}/commit",
+            post(commit_exam_import),
+        )
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -199,7 +214,12 @@ pub async fn create_question(
     let q_type = payload.question_type.trim().to_ascii_uppercase();
     if !matches!(
         q_type.as_str(),
-        "SINGLE_CHOICE" | "MULTIPLE_CHOICE" | "TRUE_FALSE" | "SHORT_ANSWER" | "ESSAY"
+        "SINGLE_CHOICE"
+            | "MULTIPLE_CHOICE"
+            | "TRUE_FALSE"
+            | "SHORT_ANSWER"
+            | "FILL_BLANK"
+            | "ESSAY"
     ) {
         return Err(AppError::Validation(
             "Loại câu hỏi không hợp lệ.".to_string(),
@@ -338,4 +358,397 @@ pub async fn delete_question(
     Ok(Json(ApiResponse::ok(
         serde_json::json!({ "deleted": true }),
     )))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct QuestionGroupDto {
+    pub public_id: String,
+    pub title: String,
+    #[sqlx(rename = "type")]
+    pub group_type: String,
+    pub content: String,
+}
+
+pub async fn list_groups(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> AppResult<Json<ApiResponse<Vec<QuestionGroupDto>>>> {
+    auth.require_role("teacher")?;
+    let rows = sqlx::query_as::<_, QuestionGroupDto>(
+        "SELECT public_id, title, type, content
+         FROM question_groups
+         WHERE owner_teacher_id = ?
+           AND (? IS NULL OR workspace_id = ? OR workspace_id IS NULL)
+         ORDER BY created_at DESC LIMIT 100",
+    )
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
+    .bind(auth.active_workspace_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(ApiResponse::ok(rows)))
+}
+
+#[derive(Debug, Deserialize, Validate, ToSchema)]
+pub struct CreateGroupRequest {
+    #[validate(length(min = 2, max = 200))]
+    pub title: String,
+    /// "PASSAGE" or "CLOZE"
+    pub group_type: String,
+    #[validate(length(min = 1, max = 50000))]
+    pub content: String,
+    pub blank_numbers: Option<Vec<u32>>,
+}
+
+/// Extract unique integer `[[n]]` tokens from a Cloze passage (EC-QUIZ-008).
+pub fn extract_cloze_tokens(content: &str) -> Result<Vec<u32>, &'static str> {
+    let mut seen = HashSet::new();
+    let mut tokens = Vec::new();
+    let bytes = content.as_bytes();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        if bytes[i] == b'[' && bytes[i + 1] == b'[' {
+            let start = i + 2;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > start && end + 1 < bytes.len() && bytes[end] == b']' && bytes[end + 1] == b']'
+            {
+                if let Ok(num) = content[start..end].parse::<u32>() {
+                    if !seen.insert(num) {
+                        return Err("DUPLICATE_CLOZE_TOKEN");
+                    }
+                    tokens.push(num);
+                }
+                i = end + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Ok(tokens)
+}
+
+pub async fn create_group(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(payload): Json<CreateGroupRequest>,
+) -> AppResult<Json<ApiResponse<QuestionGroupDto>>> {
+    auth.require_role("teacher")?;
+    payload
+        .validate()
+        .map_err(|e| AppError::Validation(e.to_string()))?;
+
+    let g_type = payload.group_type.trim().to_ascii_uppercase();
+    if g_type != "PASSAGE" && g_type != "CLOZE" {
+        return Err(AppError::Validation(
+            "Loại nhóm câu hỏi chỉ hỗ trợ PASSAGE hoặc CLOZE.".to_string(),
+        ));
+    }
+
+    if g_type == "CLOZE" {
+        let tokens = extract_cloze_tokens(&payload.content).map_err(|_| {
+            AppError::Validation("Mã chỗ trống [[n]] trong đoạn Cloze bị trùng lặp.".to_string())
+        })?;
+        if tokens.is_empty() {
+            return Err(AppError::Validation(
+                "Nhóm Cloze bắt buộc phải có ít nhất một mã chỗ trống dạng [[1]].".to_string(),
+            ));
+        }
+        if let Some(ref blanks) = payload.blank_numbers {
+            let token_set: HashSet<u32> = tokens.into_iter().collect();
+            let blank_set: HashSet<u32> = blanks.iter().copied().collect();
+            if blank_set.len() != blanks.len() || token_set != blank_set {
+                return Err(AppError::Validation(
+                    "Danh sách blank_numbers phải ánh xạ 1-1 với các mã [[n]] trong nội dung."
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
+    let public_id = new_public_id();
+    sqlx::query(
+        "INSERT INTO question_groups (public_id, owner_teacher_id, workspace_id, title, type, content, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())",
+    )
+    .bind(&public_id)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
+    .bind(payload.title.trim())
+    .bind(&g_type)
+    .bind(payload.content.trim())
+    .execute(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(QuestionGroupDto {
+        public_id,
+        title: payload.title.trim().to_string(),
+        group_type: g_type,
+        content: payload.content.trim().to_string(),
+    })))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ExamImportSummaryDto {
+    pub public_id: String,
+    pub source_name: String,
+    pub status: String,
+    pub revision: u32,
+}
+
+pub async fn list_exam_imports(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> AppResult<Json<ApiResponse<Vec<ExamImportSummaryDto>>>> {
+    auth.require_role("teacher")?;
+    let rows = sqlx::query_as::<_, ExamImportSummaryDto>(
+        "SELECT public_id, source_name, status, revision
+         FROM exam_imports
+         WHERE owner_teacher_id = ? AND status != 'DELETED'
+         ORDER BY created_at DESC LIMIT 50",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(ApiResponse::ok(rows)))
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct StagedImportQuestion {
+    pub content: String,
+    pub question_type: String,
+    pub score: Decimal,
+    pub options: Vec<StagedImportOption>,
+    /// EC-QUIZ-IMPORT-001: Must be explicitly confirmed by teacher before commit (never auto-guessed)
+    pub answer_verified: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct StagedImportOption {
+    pub content: String,
+    pub is_correct: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StageExamImportRequest {
+    pub source_name: String,
+    pub quiz_title: String,
+    pub questions: Vec<StagedImportQuestion>,
+}
+
+pub async fn stage_exam_import(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(payload): Json<StageExamImportRequest>,
+) -> AppResult<Json<ApiResponse<ExamImportSummaryDto>>> {
+    auth.require_role("teacher")?;
+    let ws_id = auth.active_workspace_id.ok_or_else(|| {
+        AppError::Forbidden("Không xác định được không gian làm việc hiện tại.".to_string())
+    })?;
+    if payload.questions.is_empty() {
+        return Err(AppError::Validation(
+            "Bản nháp import phải chứa ít nhất 1 câu hỏi.".to_string(),
+        ));
+    }
+
+    let public_id = new_public_id();
+    let draft_json = json!({
+        "quiz_title": payload.quiz_title.trim(),
+        "questions": payload.questions
+    });
+    let hash = hex::encode(Sha256::digest(draft_json.to_string().as_bytes()));
+
+    sqlx::query(
+        "INSERT INTO exam_imports (public_id, workspace_id, owner_teacher_id, source_name, source_hash, source_bytes, document, draft, revision, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'DRAFT', NOW(), NOW())",
+    )
+    .bind(&public_id)
+    .bind(ws_id)
+    .bind(auth.user_id)
+    .bind(payload.source_name.trim())
+    .bind(&hash)
+    .bind(draft_json.to_string().len() as u64)
+    .bind(sqlx::types::Json(json!({ "source_name": payload.source_name.trim() })))
+    .bind(sqlx::types::Json(&draft_json))
+    .execute(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(ExamImportSummaryDto {
+        public_id,
+        source_name: payload.source_name.trim().to_string(),
+        status: "DRAFT".to_string(),
+        revision: 1,
+    })))
+}
+
+/// EC-QUIZ-IMPORT-001: Atomic commit rejects any unverified answers; idempotent retry returns existing result.
+pub async fn commit_exam_import(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&public_id) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy bản nhập đề.".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    #[derive(FromRow)]
+    struct ImportRow {
+        id: u64,
+        workspace_id: u64,
+        status: String,
+        draft: sqlx::types::Json<Value>,
+        result: Option<sqlx::types::Json<Value>>,
+    }
+
+    let imp = sqlx::query_as::<_, ImportRow>(
+        "SELECT id, workspace_id, status, draft, result
+         FROM exam_imports
+         WHERE public_id = ? AND owner_teacher_id = ? FOR UPDATE",
+    )
+    .bind(&public_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy bản nhập đề.".to_string()))?;
+
+    // Idempotent retry returns existing committed result
+    if imp.status.eq_ignore_ascii_case("COMMITTED") {
+        tx.commit().await?;
+        return Ok(Json(ApiResponse::ok(
+            imp.result
+                .map(|j| j.0)
+                .unwrap_or_else(|| json!({ "status": "COMMITTED" })),
+        )));
+    }
+
+    let quiz_title = imp
+        .draft
+        .0
+        .get("quiz_title")
+        .and_then(Value::as_str)
+        .unwrap_or("Đề kiểm tra nhập mới")
+        .to_string();
+    let questions: Vec<StagedImportQuestion> = serde_json::from_value(
+        imp.draft
+            .0
+            .get("questions")
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new())),
+    )
+    .map_err(|_| AppError::Validation("Dữ liệu bản nháp không hợp lệ.".to_string()))?;
+
+    if questions.is_empty() {
+        return Err(AppError::Validation(
+            "Bản nháp không có câu hỏi nào.".to_string(),
+        ));
+    }
+
+    // EC-QUIZ-IMPORT-001: Block commit if ANY question lacks teacher answer confirmation
+    for (idx, q) in questions.iter().enumerate() {
+        if !q.answer_verified || !q.options.iter().any(|o| o.is_correct) {
+            return Err(AppError::Validation(format!(
+                "Câu {} chưa được giáo viên xác nhận đáp án đúng (EC-QUIZ-IMPORT-001).",
+                idx + 1
+            )));
+        }
+    }
+
+    let total_score: Decimal = questions.iter().map(|q| q.score).sum();
+    let quiz_pub = new_public_id();
+    let quiz_res = sqlx::query(
+        "INSERT INTO quizzes (public_id, owner_teacher_id, workspace_id, title, default_duration, total_score, status, creation_mode, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 45, ?, 'PUBLISHED', 'STANDARD', NOW(), NOW())",
+    )
+    .bind(&quiz_pub)
+    .bind(auth.user_id)
+    .bind(imp.workspace_id)
+    .bind(&quiz_title)
+    .bind(total_score)
+    .execute(&mut *tx)
+    .await?;
+    let quiz_id = quiz_res.last_insert_id();
+
+    for (idx, q) in questions.iter().enumerate() {
+        let q_pub = new_public_id();
+        let q_res = sqlx::query(
+            "INSERT INTO questions (public_id, owner_teacher_id, workspace_id, type, content, default_score, difficulty, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'MEDIUM', NOW(), NOW())",
+        )
+        .bind(&q_pub)
+        .bind(auth.user_id)
+        .bind(imp.workspace_id)
+        .bind(q.question_type.to_ascii_uppercase())
+        .bind(q.content.trim())
+        .bind(q.score)
+        .execute(&mut *tx)
+        .await?;
+        let q_id = q_res.last_insert_id();
+
+        for (opt_idx, opt) in q.options.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO question_options (question_id, content, is_correct, sort_order, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, NOW(), NOW())",
+            )
+            .bind(q_id)
+            .bind(opt.content.trim())
+            .bind(i8::from(opt.is_correct))
+            .bind((opt_idx + 1) as u32)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "INSERT INTO quiz_questions (quiz_id, question_id, score, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, ?, NOW(), NOW())",
+        )
+        .bind(quiz_id)
+        .bind(q_id)
+        .bind(q.score)
+        .bind((idx + 1) as u32)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let result_json = json!({
+        "quiz_public_id": quiz_pub,
+        "questions_imported": questions.len(),
+        "total_score": total_score.to_string()
+    });
+
+    sqlx::query(
+        "UPDATE exam_imports SET status = 'COMMITTED', quiz_id = ?, result = ?, updated_at = NOW() WHERE id = ?",
+    )
+    .bind(quiz_id)
+    .bind(sqlx::types::Json(&result_json))
+    .bind(imp.id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(ApiResponse::ok(result_json)))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloze_token_extraction_and_duplicate_guard() {
+        assert_eq!(
+            extract_cloze_tokens("The [[1]] jumped over the [[2]] fox."),
+            Ok(vec![1, 2])
+        );
+        assert_eq!(
+            extract_cloze_tokens("Duplicate [[1]] and [[1]]."),
+            Err("DUPLICATE_CLOZE_TOKEN")
+        );
+    }
 }

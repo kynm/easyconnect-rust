@@ -182,9 +182,39 @@ pub async fn drive_disconnect(
     Ok(Json(ApiResponse::ok(json!({ "disconnected": true }))))
 }
 
+/// Parse HTTP `Range: bytes=START-END` header for `206 Partial Content` streaming (EC-MEDIA-001).
+pub fn parse_http_range(header_val: &str, total_size: u64) -> Option<(u64, u64)> {
+    if total_size == 0 {
+        return None;
+    }
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start: u64 = start_s.parse().ok()?;
+    if start >= total_size {
+        return None;
+    }
+    let end: u64 = if end_s.is_empty() {
+        total_size - 1
+    } else {
+        end_s.parse::<u64>().ok()?.min(total_size - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_range_parsing() {
+        assert_eq!(parse_http_range("bytes=0-1023", 4096), Some((0, 1023)));
+        assert_eq!(parse_http_range("bytes=100-", 500), Some((100, 499)));
+        assert_eq!(parse_http_range("bytes=500-600", 500), None);
+        assert_eq!(parse_http_range("bytes=200-100", 500), None);
+    }
 
     #[test]
     fn chunk_alignment_and_clamping() {

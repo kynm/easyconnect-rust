@@ -1,11 +1,17 @@
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
-use crate::shared::ApiResponse;
-use axum::extract::State;
-use axum::routing::get;
+use crate::security::audit::record_audit;
+use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
+use axum::extract::{Path, State};
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
 use axum::{Json, Router};
+use rust_decimal::Decimal;
 use serde::Serialize;
+use serde_json::json;
 use sqlx::FromRow;
 use utoipa::ToSchema;
 
@@ -16,6 +22,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/tenants", get(list_tenants))
         .route("/api/v1/admin/audit-logs", get(list_audit_logs))
         .route("/api/v1/admin/deployments", get(list_deployments))
+        .route(
+            "/api/v1/admin/orders/{public_id}/approve",
+            post(approve_order),
+        )
+        .route("/api/v1/admin/export/teachers", get(export_teachers_csv))
 }
 
 fn require_admin(auth: &AuthContext) -> AppResult<()> {
@@ -171,4 +182,176 @@ pub async fn list_deployments(
     .fetch_all(&state.db)
     .await?;
     Ok(Json(ApiResponse::ok(rows)))
+}
+
+/// Approve pending SaaS order, activate teacher subscription, and issue accounting receipt atomically.
+pub async fn approve_order(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<serde_json::Value>>> {
+    require_admin(&auth)?;
+    if !is_valid_public_id(&public_id) {
+        return Err(AppError::NotFound("Không tìm thấy đơn hàng.".to_string()));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    #[derive(FromRow)]
+    struct OrderRow {
+        id: u64,
+        order_code: String,
+        user_id: u64,
+        package_id: u64,
+        amount_due: Decimal,
+        order_status: String,
+        payment_method: String,
+        payer_name: String,
+        payer_email: Option<String>,
+        package_name: String,
+        duration_days: Option<u32>,
+    }
+
+    let order = sqlx::query_as::<_, OrderRow>(
+        "SELECT o.id, o.order_code, o.user_id, o.package_id, o.amount_due, o.order_status, o.payment_method,
+                u.name AS payer_name, u.email AS payer_email, p.name AS package_name, p.duration_days
+         FROM easyconnect_orders o
+         JOIN users u ON u.id = o.user_id
+         JOIN easyconnect_packages p ON p.id = o.package_id
+         WHERE o.public_id = ? FOR UPDATE",
+    )
+    .bind(&public_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn hàng.".to_string()))?;
+
+    if !order.order_status.eq_ignore_ascii_case("PENDING") {
+        return Err(AppError::Conflict(
+            "Đơn hàng này đã được xử lý trước đó.".to_string(),
+        ));
+    }
+
+    sqlx::query(
+        "UPDATE easyconnect_orders
+         SET order_status = 'APPROVED', payment_status = 'PAID', approved_by = ?, approved_at = NOW(), updated_at = NOW()
+         WHERE id = ?",
+    )
+    .bind(auth.user_id)
+    .bind(order.id)
+    .execute(&mut *tx)
+    .await?;
+
+    let days = i64::from(order.duration_days.unwrap_or(365));
+    sqlx::query(
+        "INSERT INTO easyconnect_subscriptions (user_id, package_id, status, starts_at, expires_at, created_at, updated_at)
+         VALUES (?, ?, 'ACTIVE', NOW(), DATE_ADD(NOW(), INTERVAL ? DAY), NOW(), NOW())",
+    )
+    .bind(order.user_id)
+    .bind(order.package_id)
+    .bind(days)
+    .execute(&mut *tx)
+    .await?;
+
+    let receipt_pub = new_public_id();
+    let receipt_number = format!("RC-{}", order.order_code);
+    sqlx::query(
+        "INSERT INTO easyconnect_receipts (public_id, receipt_number, order_id, user_id, payer_name, payer_email, service_name, amount, payment_method, confirmed_by, confirmed_at, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'ISSUED', NOW(), NOW())",
+    )
+    .bind(&receipt_pub)
+    .bind(&receipt_number)
+    .bind(order.id)
+    .bind(order.user_id)
+    .bind(&order.payer_name)
+    .bind(order.payer_email.as_deref())
+    .bind(&order.package_name)
+    .bind(order.amount_due)
+    .bind(&order.payment_method)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "ADMIN_ORDER_APPROVED_RUST",
+        Some("Order"),
+        Some(order.id),
+        json!({ "order_public_id": public_id, "receipt_number": receipt_number }),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(ApiResponse::ok(json!({
+        "approved": true,
+        "receipt_public_id": receipt_pub,
+        "receipt_number": receipt_number
+    }))))
+}
+
+/// Escape CSV cell against spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`).
+pub fn csv_safe_cell(raw: &str) -> String {
+    let trimmed = raw.replace('"', "\"\"");
+    let first = trimmed.chars().next();
+    let neutralized = if matches!(first, Some('=' | '+' | '-' | '@' | '\t' | '\r')) {
+        format!("'{trimmed}")
+    } else {
+        trimmed
+    };
+    format!("\"{neutralized}\"")
+}
+
+pub async fn export_teachers_csv(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> AppResult<impl IntoResponse> {
+    require_admin(&auth)?;
+    let rows = sqlx::query_as::<_, AdminTeacherDto>(
+        "SELECT public_id, name, username, email, status, last_login_at
+         FROM users WHERE default_role = 'TEACHER' ORDER BY created_at DESC LIMIT 5000",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut csv = String::from("public_id,name,username,email,status\n");
+    for r in rows {
+        csv.push_str(&format!(
+            "{},{},{},{},{}\n",
+            csv_safe_cell(&r.public_id),
+            csv_safe_cell(&r.name),
+            csv_safe_cell(r.username.as_deref().unwrap_or("")),
+            csv_safe_cell(r.email.as_deref().unwrap_or("")),
+            csv_safe_cell(&r.status),
+        ));
+    }
+
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/csv; charset=utf-8"),
+            ),
+            (
+                CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment; filename=\"easyconnect-teachers.csv\""),
+            ),
+        ],
+        csv,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_neutralizes_formula_injection() {
+        assert_eq!(csv_safe_cell("=CMD|'/C calc'!A0"), "\"'=CMD|'/C calc'!A0\"");
+        assert_eq!(csv_safe_cell("+1+1"), "\"'+1+1\"");
+        assert_eq!(csv_safe_cell("Normal Name"), "\"Normal Name\"");
+    }
 }
