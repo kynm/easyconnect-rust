@@ -1,66 +1,311 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import AppShell from '../components/AppShell.vue'
-import { apiRequest } from '../services/api'
+import { apiRequest, type ClassItem } from '../services/api'
 
-const assignments = ref<any[]>([])
-const form = ref({ title: '', topic: '', max_score: '10.00', description: '', submission_type: 'BOTH' })
-const error = ref<string | null>(null)
-
-async function load() {
-  assignments.value = await apiRequest<any[]>('/api/v1/assignments').catch(() => [])
+interface Assignment {
+  public_id: string
+  title: string
+  description: string | null
+  max_score: string
+  submission_type: string
+  assignment_type: string
 }
 
-onMounted(load)
+interface Publication {
+  public_id: string
+  class_name: string
+  due_at: string | null
+  assignment_scope: 'all' | 'selected'
+}
+
+interface Member {
+  user_public_id: string
+  name: string
+  role: string
+  status: string
+}
+
+interface Submission {
+  public_id: string
+  student_name: string
+  content: string | null
+  status: string
+  score: string | null
+  feedback: string | null
+}
+
+const assignments = ref<Assignment[]>([])
+const classes = ref<ClassItem[]>([])
+const form = ref({ title: '', topic: '', max_score: '10.00', description: '', submission_type: 'BOTH' })
+const error = ref<string | null>(null)
+const status = ref('')
+const showCreate = ref(false)
+const loading = ref(true)
+const saving = ref(false)
+const publishDialog = ref<HTMLDialogElement>()
+const publishing = ref<Assignment | null>(null)
+const publishError = ref('')
+const members = ref<Member[]>([])
+const membersLoading = ref(false)
+const delivery = ref({
+  class_public_id: '', due_at: '', allow_late: true, allow_resubmit: true,
+  assignment_scope: 'all', student_public_ids: [] as string[]
+})
+const activeAssignment = ref<string | null>(null)
+const publications = ref<Publication[]>([])
+const activePublication = ref<string | null>(null)
+const submissions = ref<Submission[]>([])
+const grading = ref<Submission | null>(null)
+const grade = ref({ score: '', feedback: '' })
+
+async function load() {
+  assignments.value = (await apiRequest<Assignment[]>('/api/v1/assignments'))
+    .filter((item) => item.assignment_type === 'HOMEWORK')
+}
+
+onMounted(async () => {
+  try {
+    const [, owned] = await Promise.all([load(), apiRequest<ClassItem[]>('/api/v1/classes')])
+    classes.value = owned.filter((item) => item.status === 'ACTIVE' && item.member_role === 'OWNER')
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Không thể tải danh sách bài tập.'
+  } finally {
+    loading.value = false
+  }
+})
+
+watch(() => [delivery.value.class_public_id, delivery.value.assignment_scope], async ([classId, scope], _, onCleanup) => {
+  members.value = []
+  delivery.value.student_public_ids = []
+  if (!classId || scope !== 'selected') {
+    membersLoading.value = false
+    return
+  }
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  membersLoading.value = true
+  publishError.value = ''
+  try {
+    const rows = await apiRequest<Member[]>(`/api/v1/classes/${encodeURIComponent(classId)}/members`, { signal: controller.signal })
+    if (!controller.signal.aborted) members.value = rows.filter((item) => item.role === 'STUDENT' && item.status === 'ACTIVE')
+  } catch (e) {
+    if (!controller.signal.aborted) publishError.value = e instanceof Error ? e.message : 'Không thể tải học sinh trong lớp.'
+  } finally {
+    if (!controller.signal.aborted) membersLoading.value = false
+  }
+})
 
 async function createAssignment() {
   error.value = null
+  saving.value = true
   try {
-    await apiRequest('/api/v1/assignments', { method: 'POST', body: JSON.stringify(form.value) })
+    await apiRequest('/api/v1/assignments', {
+      method: 'POST',
+      body: JSON.stringify({ ...form.value, max_score: String(form.value.max_score) })
+    })
     form.value = { title: '', topic: '', max_score: '10.00', description: '', submission_type: 'BOTH' }
+    showCreate.value = false
+    status.value = 'Tạo bài tập mới thành công.'
     await load()
   } catch (e: unknown) {
     error.value = e instanceof Error ? e.message : 'Lỗi tạo bài tập.'
+  } finally {
+    saving.value = false
   }
 }
 
 async function removeAssignment(pub: string) {
-  await apiRequest(`/api/v1/assignments/${encodeURIComponent(pub)}`, { method: 'DELETE' })
-  await load()
+  error.value = null
+  try {
+    await apiRequest(`/api/v1/assignments/${encodeURIComponent(pub)}`, { method: 'DELETE' })
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Không thể xóa bài tập.'
+  }
+}
+
+function openPublish(assignment: Assignment) {
+  publishing.value = assignment
+  publishError.value = ''
+  delivery.value = { class_public_id: '', due_at: '', allow_late: true, allow_resubmit: true, assignment_scope: 'all', student_public_ids: [] }
+  publishDialog.value?.showModal()
+}
+
+async function publishAssignment() {
+  if (!publishing.value || saving.value) return
+  const assignmentId = publishing.value.public_id
+  saving.value = true
+  publishError.value = ''
+  try {
+    await apiRequest(`/api/v1/assignments/${encodeURIComponent(assignmentId)}/publications`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...delivery.value,
+        due_at: delivery.value.due_at ? new Date(delivery.value.due_at).toISOString() : null
+      })
+    })
+    publishDialog.value?.close()
+    status.value = 'Giao bài tập cho lớp thành công.'
+    await showPublications(assignmentId)
+  } catch (e) {
+    publishError.value = e instanceof Error ? e.message : 'Không thể giao bài tập.'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function showPublications(assignmentId: string) {
+  activeAssignment.value = assignmentId
+  publications.value = []
+  activePublication.value = null
+  grading.value = null
+  error.value = null
+  try {
+    const rows = await apiRequest<Publication[]>(`/api/v1/assignments/${encodeURIComponent(assignmentId)}/publications`)
+    if (activeAssignment.value === assignmentId) publications.value = rows
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Không thể tải các lớp được giao bài.'
+  }
+}
+
+async function showSubmissions(publicationId: string) {
+  activePublication.value = publicationId
+  submissions.value = []
+  grading.value = null
+  error.value = null
+  try {
+    const rows = await apiRequest<Submission[]>(`/api/v1/assignment-publications/${encodeURIComponent(publicationId)}/submissions`)
+    if (activePublication.value === publicationId) submissions.value = rows
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Không thể tải danh sách bài nộp.'
+  }
+}
+
+function startGrade(submission: Submission, maxScore: string) {
+  grading.value = submission
+  grade.value = { score: submission.score ?? maxScore, feedback: submission.feedback ?? '' }
+}
+
+async function saveGrade() {
+  if (!grading.value || !activePublication.value || saving.value) return
+  const publicationId = activePublication.value
+  saving.value = true
+  error.value = null
+  try {
+    await apiRequest(`/api/v1/submissions/${encodeURIComponent(grading.value.public_id)}/grade`, {
+      method: 'POST', body: JSON.stringify({ ...grade.value, score: String(grade.value.score), publish: true })
+    })
+    status.value = 'Đã lưu điểm bài nộp.'
+    await showSubmissions(publicationId)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Không thể lưu điểm.'
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
 <template>
   <AppShell section="teacher">
     <div class="space-y-6">
-      <h1 class="text-2xl font-extrabold text-slate-900">Quản lý Bài tập giáo viên</h1>
-      <div v-if="error" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ error }}</div>
+      <header class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-2xl font-extrabold text-slate-900">Danh mục Bài tập tự luận &amp; Dự án</h1>
+        <button type="button" class="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white" :aria-expanded="showCreate" @click="showCreate = !showCreate">
+          {{ showCreate ? 'Đóng biểu mẫu' : '+ Tạo bài tập mới' }}
+        </button>
+      </header>
+      <p v-if="status" role="status" class="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">{{ status }}</p>
+      <div v-if="error" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ error }}</div>
 
-      <form class="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-5 sm:grid-cols-2" @submit.prevent="createAssignment">
-        <input v-model="form.title" type="text" required placeholder="Tiêu đề bài tập..." class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
-        <input v-model="form.topic" type="text" placeholder="Chuyên đề..." class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
-        <input v-model="form.max_score" type="text" placeholder="Điểm tối đa (VD: 10.00)" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
-        <select v-model="form.submission_type" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm">
+      <form v-if="showCreate" class="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-5 sm:grid-cols-2" @submit.prevent="createAssignment">
+        <input v-model="form.title" aria-label="Tiêu đề bài tập" type="text" required maxlength="200" placeholder="Tiêu đề bài tập..." class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
+        <input v-model="form.topic" aria-label="Chuyên đề" type="text" placeholder="Chuyên đề..." class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
+        <input v-model="form.max_score" aria-label="Điểm tối đa" type="number" min="1" max="100" step="0.01" required class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
+        <select v-model="form.submission_type" aria-label="Hình thức nộp" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm">
           <option value="BOTH">Văn bản &amp; Tệp đính kèm</option>
           <option value="TEXT">Chỉ văn bản</option>
           <option value="FILE">Chỉ tệp đính kèm</option>
         </select>
-        <textarea v-model="form.description" rows="2" placeholder="Hướng dẫn làm bài..." class="sm:col-span-2 rounded-xl border border-slate-300 p-3 text-sm" />
+        <textarea v-model="form.description" aria-label="Hướng dẫn làm bài" rows="2" placeholder="Hướng dẫn làm bài..." class="sm:col-span-2 rounded-xl border border-slate-300 p-3 text-sm" />
         <div class="sm:col-span-2 flex justify-end">
-          <button type="submit" class="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white">+ Tạo bài tập</button>
+          <button type="submit" :disabled="saving" class="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white">Tạo bài tập</button>
         </div>
       </form>
 
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <article v-for="a in assignments" :key="a.public_id" class="flex items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <p v-if="loading" role="status">Đang tải bài tập…</p>
+      <p v-else-if="!assignments.length && !error">Chưa có bài tập nào.</p>
+      <div v-else class="space-y-4">
+        <article v-for="a in assignments" :key="a.public_id" class="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div>
             <h2 class="font-bold text-slate-900">{{ a.title }}</h2>
             <p class="mt-1 text-xs text-slate-500">Điểm tối đa: {{ a.max_score }} · {{ a.submission_type }}</p>
             <p v-if="a.description" class="mt-2 text-xs text-slate-600">{{ a.description }}</p>
           </div>
-          <button type="button" class="text-xs font-semibold text-red-600 hover:underline" @click="removeAssignment(a.public_id)">Xóa</button>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="min-h-[44px] rounded-lg bg-blue-50 px-3 text-sm font-semibold text-blue-700" @click="openPublish(a)">Giao cho Lớp →</button>
+            <button type="button" class="min-h-[44px] rounded-lg border px-3 text-sm" @click="showPublications(a.public_id)">Lớp đã giao và bài nộp</button>
+            <button type="button" class="min-h-[44px] px-3 text-sm font-semibold text-red-600" @click="removeAssignment(a.public_id)">Xóa</button>
+          </div>
+          <section v-if="activeAssignment === a.public_id" class="space-y-3 border-t pt-3">
+            <p v-if="!publications.length" class="text-sm text-slate-600">Chưa có lớp được giao.</p>
+            <div v-for="publication in publications" :key="publication.public_id" class="space-y-2 rounded-lg border p-3">
+              <button type="button" class="min-h-[44px] text-left font-semibold text-blue-700" @click="showSubmissions(publication.public_id)">{{ publication.class_name }} · Xem bài nộp</button>
+              <div v-if="activePublication === publication.public_id" class="space-y-3">
+                <p v-if="!submissions.length" class="text-sm text-slate-600">Chưa có bài nộp.</p>
+                <div v-for="submission in submissions" :key="submission.public_id" class="space-y-2 border-t pt-3 text-sm">
+                  <p class="font-semibold">{{ submission.student_name }} <span v-if="submission.score !== null">· {{ submission.score }} điểm</span></p>
+                  <p class="whitespace-pre-wrap break-words">{{ submission.content }}</p>
+                  <button type="button" class="min-h-[44px] text-blue-700" @click="startGrade(submission, a.max_score)">Chấm bài</button>
+                  <form v-if="grading?.public_id === submission.public_id" class="space-y-2" @submit.prevent="saveGrade">
+                    <label class="block">Điểm <input v-model="grade.score" required type="number" min="0" :max="a.max_score" step="0.01" class="min-h-[44px] rounded-lg border px-2" /></label>
+                    <label class="block">Nhận xét <textarea v-model="grade.feedback" maxlength="2000" class="block w-full rounded-lg border p-2" /></label>
+                    <button type="submit" :disabled="saving" class="min-h-[44px] rounded-lg bg-blue-600 px-3 font-semibold text-white">Lưu điểm</button>
+                  </form>
+                </div>
+              </div>
+            </div>
+          </section>
         </article>
       </div>
+
+      <dialog ref="publishDialog" aria-labelledby="publish-title" class="w-[calc(100%-2rem)] max-w-lg rounded-2xl p-5 shadow-xl backdrop:bg-slate-900/50">
+        <form class="space-y-4" @submit.prevent="publishAssignment">
+          <h2 id="publish-title" class="text-lg font-bold">Giao bài cho lớp</h2>
+          <p v-if="publishing" class="text-sm text-slate-600">{{ publishing.title }}</p>
+          <p v-if="publishError" role="alert" class="text-sm text-red-700">{{ publishError }}</p>
+          <label class="block text-sm font-semibold">Chọn lớp học
+            <select v-model="delivery.class_public_id" required class="mt-1 block min-h-[44px] w-full rounded-lg border px-3">
+              <option disabled value="">Chọn lớp học</option>
+              <option v-for="item in classes" :key="item.public_id" :value="item.public_id">{{ item.name }}</option>
+            </select>
+          </label>
+          <label class="block text-sm font-semibold">Hạn nộp bài
+            <input v-model="delivery.due_at" type="datetime-local" class="mt-1 block min-h-[44px] w-full rounded-lg border px-3" />
+          </label>
+          <label class="flex min-h-[44px] items-center gap-2 text-sm"><input v-model="delivery.allow_late" type="checkbox" /> Cho phép nộp muộn sau hạn</label>
+          <label class="flex min-h-[44px] items-center gap-2 text-sm"><input v-model="delivery.allow_resubmit" type="checkbox" /> Cho phép học sinh nộp lại</label>
+          <label class="block text-sm font-semibold">Phạm vi giao bài
+            <select v-model="delivery.assignment_scope" class="mt-1 block min-h-[44px] w-full rounded-lg border px-3">
+              <option value="all">Cả lớp</option>
+              <option value="selected">Học sinh được chọn</option>
+            </select>
+          </label>
+          <fieldset v-if="delivery.assignment_scope === 'selected' && delivery.class_public_id" class="max-h-40 overflow-y-auto rounded-lg border px-3">
+            <legend class="text-sm font-semibold">Học sinh nhận bài</legend>
+            <p v-if="membersLoading" role="status">Đang tải học sinh…</p>
+            <p v-else-if="!members.length" class="py-2 text-sm">Chưa có học sinh đang học.</p>
+            <label v-for="student in members" :key="student.user_public_id" class="flex min-h-[44px] items-center gap-2 text-sm">
+              <input v-model="delivery.student_public_ids" :value="student.user_public_id" type="checkbox" /> {{ student.name }}
+            </label>
+          </fieldset>
+          <div class="flex flex-wrap justify-end gap-2">
+            <button type="button" class="min-h-[44px] rounded-lg border px-3" :disabled="saving" @click="publishDialog?.close()">Hủy</button>
+            <button type="submit" class="min-h-[44px] rounded-lg bg-blue-600 px-4 font-semibold text-white disabled:opacity-50"
+              :disabled="saving || !delivery.class_public_id || (delivery.assignment_scope === 'selected' && !delivery.student_public_ids.length)">Xác nhận giao bài</button>
+          </div>
+        </form>
+      </dialog>
     </div>
   </AppShell>
 </template>

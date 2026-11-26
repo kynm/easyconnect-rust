@@ -46,7 +46,7 @@ export interface ClassItem {
   member_role: string
 }
 
-export async function apiRequest<T>(url: string, init: RequestInit = {}): Promise<T> {
+export async function apiResponse<T, M = unknown>(url: string, init: RequestInit = {}): Promise<ApiResponse<T> & { meta?: M }> {
   const res = await fetch(url, {
     credentials: 'same-origin',
     headers: {
@@ -61,7 +61,11 @@ export async function apiRequest<T>(url: string, init: RequestInit = {}): Promis
   if (!res.ok) {
     throw new Error(json?.message || `HTTP ${res.status}`)
   }
-  return (json as ApiResponse<T>).data
+  return json as ApiResponse<T> & { meta?: M }
+}
+
+export async function apiRequest<T>(url: string, init: RequestInit = {}): Promise<T> {
+  return (await apiResponse<T>(url, init)).data
 }
 
 export async function apiUpload<T>(url: string, formData: FormData): Promise<T> {

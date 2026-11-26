@@ -44,6 +44,7 @@ describe('EasyConnect Vue 3 Router & Independence', () => {
       '/student/join-class',
       '/student/assignments',
       '/student/account',
+      '/student/attempts/:publicId/review',
       '/student/classes/:publicId',
       '/student/quiz/:publicId',
       '/admin/login',

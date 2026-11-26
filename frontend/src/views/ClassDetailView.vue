@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
+import ClassGradebook from '../components/ClassGradebook.vue'
 import { useAuthStore } from '../stores/auth'
 import { apiRequest, type ClassItem } from '../services/api'
 
@@ -55,7 +56,7 @@ const auth = useAuthStore()
 const classPublicId = String(route.params.publicId || '')
 
 const isTeacher = computed(() => auth.user?.active_workspace_role === 'teacher')
-const activeTab = ref<'feed' | 'materials' | 'quizzes' | 'roadmap' | 'comments' | 'manage'>('feed')
+const activeTab = ref<'feed' | 'lessons' | 'resources' | 'quizzes' | 'roadmap' | 'comments' | 'manage' | 'gradebook'>('feed')
 
 const classroom = ref<ClassItem | null>(null)
 const posts = ref<FeedPost[]>([])
@@ -66,6 +67,8 @@ const comments = ref<StudentComment[]>([])
 const members = ref<MemberItem[]>([])
 const joinRequests = ref<JoinReqItem[]>([])
 const inviteToken = ref<string | null>(null)
+const inviteMode = ref('REQUIRE_APPROVAL')
+const managing = ref(false)
 
 const newPost = ref('')
 const posting = ref(false)
@@ -130,20 +133,40 @@ async function submitComment() {
 }
 
 async function regenInvite() {
-  const res = await apiRequest<{ token: string }>(
-    `/api/v1/classes/${encodeURIComponent(classPublicId)}/invite/regenerate`,
-    { method: 'POST', body: JSON.stringify({ approval_mode: 'AUTO' }) }
-  )
-  inviteToken.value = res.token
+  managing.value = true
+  error.value = null
+  try {
+    const res = await apiRequest<{ token: string }>(
+      `/api/v1/classes/${encodeURIComponent(classPublicId)}/invite/regenerate`,
+      { method: 'POST', body: JSON.stringify({ approval_mode: inviteMode.value }) }
+    )
+    inviteToken.value = res.token
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Không thể tạo liên kết mời.'
+  } finally {
+    managing.value = false
+  }
 }
 
 async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
-  await apiRequest(`/api/v1/classes/${encodeURIComponent(classPublicId)}/join-requests/${encodeURIComponent(reqPub)}/${action}`, {
-    method: 'POST',
-    body: '{}'
-  })
-  joinRequests.value = await apiRequest<JoinReqItem[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/join-requests`)
-  members.value = await apiRequest<MemberItem[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/members`)
+  managing.value = true
+  error.value = null
+  try {
+    await apiRequest(`/api/v1/classes/${encodeURIComponent(classPublicId)}/join-requests/${encodeURIComponent(reqPub)}/${action}`, {
+      method: 'POST',
+      body: '{}'
+    })
+    const [requests, roster] = await Promise.all([
+      apiRequest<JoinReqItem[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/join-requests`),
+      apiRequest<MemberItem[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/members`)
+    ])
+    joinRequests.value = requests
+    members.value = roster
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Không thể xử lý yêu cầu tham gia.'
+  } finally {
+    managing.value = false
+  }
 }
 </script>
 
@@ -168,8 +191,11 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
         <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'feed' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'feed'">
           Bảng tin ({{ posts.length }})
         </button>
-        <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'materials' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'materials'">
-          Bài giảng &amp; Tài liệu ({{ materials.lessons.length + materials.resources.length }})
+        <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'lessons' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'lessons'">
+          Bài giảng ({{ materials.lessons.length }})
+        </button>
+        <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'resources' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'resources'">
+          Tài liệu ({{ materials.resources.length }})
         </button>
         <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'quizzes' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'quizzes'">
           Kiểm tra ({{ quizAssignments.length }})
@@ -182,6 +208,9 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
         </button>
         <button v-if="isTeacher" type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'manage' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'manage'">
           Thành viên &amp; Mời lớp ({{ members.length }})
+        </button>
+        <button v-if="isTeacher" type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'gradebook' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'gradebook'">
+          Bảng điểm
         </button>
       </div>
 
@@ -205,8 +234,8 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
       </section>
 
       <!-- Materials -->
-      <section v-else-if="activeTab === 'materials'" class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section v-else-if="activeTab === 'lessons' || activeTab === 'resources'">
+        <div v-if="activeTab === 'lessons'" class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 class="mb-3 text-base font-bold text-slate-900">Bài giảng đã xuất bản</h2>
           <div v-if="materials.lessons.length === 0" class="text-sm text-slate-500">Chưa có bài giảng nào.</div>
           <ul v-else class="space-y-2">
@@ -216,7 +245,7 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
             </li>
           </ul>
         </div>
-        <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div v-else class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 class="mb-3 text-base font-bold text-slate-900">Tài liệu đính kèm</h2>
           <div v-if="materials.resources.length === 0" class="text-sm text-slate-500">Chưa có tài liệu nào.</div>
           <ul v-else class="space-y-2">
@@ -232,6 +261,8 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
           </ul>
         </div>
       </section>
+
+      <ClassGradebook v-else-if="activeTab === 'gradebook' && isTeacher" :class-id="classPublicId" />
 
       <!-- Quizzes -->
       <section v-else-if="activeTab === 'quizzes'" class="space-y-3">
@@ -291,9 +322,15 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
               <p v-if="inviteToken" class="mt-1 break-all font-mono text-xs text-blue-700">/j/{{ inviteToken }}</p>
               <p v-else class="mt-1 text-xs text-slate-500">Chưa tạo liên kết mời chủ động.</p>
             </div>
-            <button type="button" class="min-h-[44px] rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white" @click="regenInvite">
-              Tạo / Xoay vòng link mời
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <select v-model="inviteMode" aria-label="Chế độ duyệt liên kết mời" class="min-h-[44px] rounded-lg border px-2 text-sm">
+                <option value="REQUIRE_APPROVAL">Giáo viên duyệt</option>
+                <option value="AUTO_APPROVE">Tự động duyệt</option>
+              </select>
+              <button type="button" :disabled="managing" class="min-h-[44px] rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white" @click="regenInvite">
+                Tạo / Xoay vòng link mời
+              </button>
+            </div>
           </div>
         </div>
 
@@ -302,8 +339,8 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
           <div v-for="r in joinRequests" :key="r.public_id" class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-2.5 text-sm">
             <span>{{ r.user_name }} <span class="text-xs text-slate-500">({{ r.status }})</span></span>
             <div v-if="r.status === 'PENDING'" class="flex gap-2">
-              <button type="button" class="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white" @click="handleJoinReq(r.public_id, 'approve')">Duyệt</button>
-              <button type="button" class="rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white" @click="handleJoinReq(r.public_id, 'reject')">Từ chối</button>
+              <button type="button" :disabled="managing" class="min-h-[44px] rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white" @click="handleJoinReq(r.public_id, 'approve')">Duyệt</button>
+              <button type="button" :disabled="managing" class="min-h-[44px] rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white" @click="handleJoinReq(r.public_id, 'reject')">Từ chối</button>
             </div>
           </div>
         </div>

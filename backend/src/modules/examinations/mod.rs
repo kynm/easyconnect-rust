@@ -6,7 +6,7 @@ use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::extract::{Path, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use chrono::{Duration, Utc};
+use chrono::{Duration, Timelike, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -256,13 +256,13 @@ pub async fn start_attempt(
         id: u64,
         public_id: String,
         attempt_number: u16,
-        started_at: chrono::NaiveDateTime,
-        expires_at: chrono::NaiveDateTime,
+        started_at: chrono::DateTime<Utc>,
+        expires_at: chrono::DateTime<Utc>,
     }
     let existing_active = sqlx::query_as::<_, ActiveAttemptRow>(
         "SELECT id, public_id, attempt_number, started_at, expires_at
          FROM quiz_attempts
-         WHERE quiz_assignment_id = ? AND student_id = ? AND status = 'IN_PROGRESS' AND expires_at > UTC_TIMESTAMP()
+         WHERE quiz_assignment_id = ? AND student_id = ? AND status = 'IN_PROGRESS' AND expires_at > NOW()
          ORDER BY id DESC LIMIT 1 FOR UPDATE",
     )
     .bind(assign.id)
@@ -293,7 +293,7 @@ pub async fn start_attempt(
         .await?;
         tx.commit().await?;
 
-        let now = Utc::now().naive_utc();
+        let now = Utc::now();
         let questions = existing_qs
             .into_iter()
             .map(|q| AttemptQuestionDto {
@@ -312,9 +312,9 @@ pub async fn start_attempt(
             attempt_public_id: active.public_id,
             attempt_number: active.attempt_number,
             status: "IN_PROGRESS".to_string(),
-            started_at: active.started_at.to_string(),
-            expires_at: active.expires_at.to_string(),
-            server_now: now.to_string(),
+            started_at: active.started_at.naive_utc().to_string(),
+            expires_at: active.expires_at.naive_utc().to_string(),
+            server_now: now.naive_utc().to_string(),
             remaining_seconds: (active.expires_at - now).num_seconds().max(0),
             questions,
         })));
@@ -361,6 +361,8 @@ pub async fn start_attempt(
     }
 
     let now = Utc::now().naive_utc();
+    // Return the same second-precision deadline that MySQL persists in TIMESTAMP.
+    let now = now.with_nanosecond(0).unwrap_or(now);
     let expires_at = now + Duration::minutes(i64::from(effective_duration));
     let attempt_pub = new_public_id();
     let attempt_number = (attempt_count + 1) as u16;
@@ -583,7 +585,7 @@ pub async fn save_answer(
 pub struct SubmitAttemptResponse {
     pub attempt_public_id: String,
     pub status: String,
-    pub final_score: Decimal,
+    pub final_score: Option<Decimal>,
 }
 
 #[utoipa::path(
@@ -634,18 +636,15 @@ pub async fn submit_attempt(
         ));
     }
 
-    // Idempotent submit: repeated submit returns already-finalized result without re-grading
-    if !attempt.status.eq_ignore_ascii_case("IN_PROGRESS") {
-        tx.commit().await?;
-        return Ok(Json(ApiResponse::ok(SubmitAttemptResponse {
-            attempt_public_id,
-            status: attempt.status,
-            final_score: attempt.final_score,
-        })));
-    }
-
-    let is_timed_out = Utc::now() > attempt.expires_at;
-    let (status, final_score) = finalize_attempt_in_tx(&mut tx, attempt.id, is_timed_out).await?;
+    // Repeated submissions read the finalized result without re-grading it.
+    let (status, score) = if attempt.status.eq_ignore_ascii_case("IN_PROGRESS") {
+        let is_timed_out = Utc::now() > attempt.expires_at;
+        finalize_attempt_in_tx(&mut tx, attempt.id, is_timed_out).await?
+    } else {
+        (attempt.status, attempt.final_score)
+    };
+    let access = extra::ResultAccess::for_attempt(&mut tx, attempt.id).await?;
+    let final_score = access.can_show_score(&status).then_some(score);
     tx.commit().await?;
 
     Ok(Json(ApiResponse::ok(SubmitAttemptResponse {

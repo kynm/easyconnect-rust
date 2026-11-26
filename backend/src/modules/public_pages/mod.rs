@@ -1,7 +1,7 @@
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
-use crate::shared::ApiResponse;
+use crate::shared::{ApiResponse, new_public_id};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
@@ -206,6 +206,7 @@ async fn join_by_invitation(
 
     #[derive(FromRow)]
     struct InvJoinRow {
+        invitation_id: u64,
         class_id: u64,
         is_active: i8,
         approval_mode: String,
@@ -217,7 +218,7 @@ async fn join_by_invitation(
     }
 
     let inv = sqlx::query_as::<_, InvJoinRow>(
-        "SELECT ci.class_id, ci.is_active, ci.approval_mode, ci.expires_at, ci.max_members,
+        "SELECT ci.id AS invitation_id, ci.class_id, ci.is_active, ci.approval_mode, ci.expires_at, ci.max_members,
                 c.public_id AS class_public_id, c.name AS class_name, c.status AS class_status
          FROM class_invitations ci
          JOIN classes c ON c.id = ci.class_id
@@ -274,7 +275,24 @@ async fn join_by_invitation(
         }))));
     }
 
-    let next_status = if inv.approval_mode.eq_ignore_ascii_case("AUTO_APPROVE") {
+    let has_pending_request: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM class_join_requests
+                       WHERE class_id = ? AND user_id = ? AND status = 'PENDING')",
+    )
+    .bind(inv.class_id)
+    .bind(auth.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_pending_request {
+        tx.commit().await?;
+        return Ok(Json(ApiResponse::ok(json!({
+            "membership_status": "PENDING",
+            "class_public_id": inv.class_public_id,
+            "class_name": inv.class_name
+        }))));
+    }
+
+    let next_status = if matches!(inv.approval_mode.as_str(), "AUTO_APPROVE" | "AUTO") {
         "ACTIVE"
     } else {
         "PENDING"
@@ -289,6 +307,30 @@ async fn join_by_invitation(
     .bind(auth.user_id)
     .bind(next_status)
     .bind(next_status)
+    .execute(&mut *tx)
+    .await?;
+
+    let request_status = if next_status == "ACTIVE" {
+        "APPROVED"
+    } else {
+        "PENDING"
+    };
+    sqlx::query(
+        "INSERT INTO class_join_requests
+            (public_id, class_id, user_id, invitation_id, status, reviewed_at, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, IF(? = 'APPROVED', NOW(), NULL), NOW(), NOW()
+         WHERE NOT EXISTS (
+             SELECT 1 FROM class_join_requests WHERE class_id = ? AND user_id = ? AND status = 'PENDING'
+         )",
+    )
+    .bind(new_public_id())
+    .bind(inv.class_id)
+    .bind(auth.user_id)
+    .bind(inv.invitation_id)
+    .bind(request_status)
+    .bind(request_status)
+    .bind(inv.class_id)
+    .bind(auth.user_id)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

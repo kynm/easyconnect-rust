@@ -17,6 +17,7 @@ import ClassDetailView from '../views/ClassDetailView.vue'
 import JoinClassView from '../views/JoinClassView.vue'
 import StudentAssignmentsView from '../views/StudentAssignmentsView.vue'
 import StudentAccountView from '../views/StudentAccountView.vue'
+import StudentAttemptReviewView from '../views/StudentAttemptReviewView.vue'
 import QuizPlayerView from '../views/QuizPlayerView.vue'
 import TeacherClassesView from '../views/TeacherClassesView.vue'
 import TeacherContentView from '../views/TeacherContentView.vue'
@@ -81,6 +82,7 @@ export const router = createRouter({
     { path: '/student/join-class', name: 'student-join-class', component: JoinClassView },
     { path: '/student/assignments', name: 'student-assignments', component: StudentAssignmentsView },
     { path: '/student/account', name: 'student-account', component: StudentAccountView },
+    { path: '/student/attempts/:publicId/review', name: 'student-attempt-review', component: StudentAttemptReviewView },
     { path: '/student/classes/:publicId', name: 'student-class-detail', component: ClassDetailView },
     { path: '/student/quiz/:publicId', name: 'student-quiz', component: QuizPlayerView },
 

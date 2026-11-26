@@ -11,7 +11,7 @@ interface LearningResults {
     class_public_id: string
     class_name: string
     status: string
-    final_score: string
+    final_score: string | null
     submitted_at: string | null
   }>
   assignment_submissions: Array<{
@@ -67,10 +67,13 @@ onMounted(async () => {
               </thead>
               <tbody class="divide-y divide-slate-100">
                 <tr v-for="a in results.quiz_attempts" :key="a.attempt_public_id">
-                  <td class="py-2.5 pr-4 font-semibold text-slate-900">{{ a.quiz_title }}</td>
+                  <td class="py-2.5 pr-4 font-semibold text-slate-900">
+                    <router-link v-if="a.status !== 'IN_PROGRESS'" :to="`/student/attempts/${a.attempt_public_id}/review`" class="text-blue-700 underline-offset-4 hover:underline">{{ a.quiz_title }}</router-link>
+                    <span v-else>{{ a.quiz_title }}</span>
+                  </td>
                   <td class="py-2.5 pr-4 text-slate-600">{{ a.class_name }}</td>
                   <td class="py-2.5 pr-4 text-xs">{{ a.status }}</td>
-                  <td class="py-2.5 font-bold text-blue-600">{{ a.final_score }}</td>
+                  <td class="py-2.5 font-bold text-blue-600">{{ a.final_score ?? (a.status === 'IN_PROGRESS' ? 'Đang làm' : 'Chưa công bố') }}</td>
                 </tr>
               </tbody>
             </table>

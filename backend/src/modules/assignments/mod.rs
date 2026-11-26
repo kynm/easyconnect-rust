@@ -14,6 +14,8 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 use validator::Validate;
 
+mod publications;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -23,6 +25,18 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/assignments/{public_id}",
             axum::routing::delete(delete_assignment),
+        )
+        .route(
+            "/api/v1/assignments/{public_id}/publications",
+            get(publications::list_publications).post(publications::publish),
+        )
+        .route(
+            "/api/v1/learning/assignments",
+            get(publications::list_student_assignments),
+        )
+        .route(
+            "/api/v1/assignment-publications/{public_id}/submissions",
+            get(publications::list_submissions),
         )
         .route(
             "/api/v1/submissions/{publication_public_id}",
@@ -254,23 +268,35 @@ pub async fn submit_assignment(
         .validate()
         .map_err(|e| AppError::Validation(e.to_string()))?;
 
+    let content = payload.content.trim();
+    if content.is_empty() {
+        return Err(AppError::Validation(
+            "Vui lòng nhập nội dung bài làm.".into(),
+        ));
+    }
+
     let mut tx = state.db.begin().await?;
 
     #[derive(FromRow)]
     struct PubRow {
         id: u64,
         class_id: u64,
+        open_at: Option<chrono::DateTime<Utc>>,
         due_at: Option<chrono::DateTime<Utc>>,
         allow_late: i8,
         allow_resubmit: i8,
         assignment_scope: String,
         status: String,
+        assignment_type: String,
+        submission_type: String,
     }
 
     // Lock publication row first (EC-ASSIGN-FILE-001)
     let pub_row = sqlx::query_as::<_, PubRow>(
-        "SELECT id, class_id, due_at, allow_late, allow_resubmit, assignment_scope, status
-         FROM assignment_publications WHERE public_id = ? FOR UPDATE",
+        "SELECT ap.id, ap.class_id, ap.open_at, ap.due_at, ap.allow_late, ap.allow_resubmit,
+                ap.assignment_scope, ap.status, a.type AS assignment_type, a.submission_type
+         FROM assignment_publications ap JOIN assignments a ON a.id = ap.assignment_id
+         WHERE ap.public_id = ? FOR UPDATE OF ap",
     )
     .bind(&publication_public_id)
     .fetch_optional(&mut *tx)
@@ -313,8 +339,15 @@ pub async fn submit_assignment(
         }
     }
 
+    if pub_row.assignment_type == "ESSAY" || pub_row.submission_type == "FILE" {
+        return Err(AppError::Validation("Bài tập này yêu cầu nộp tệp.".into()));
+    }
+
     // Authoritative server deadline check (EC-ASSIGN-001)
     let now = Utc::now();
+    if pub_row.open_at.is_some_and(|opens| now < opens) {
+        return Err(AppError::Forbidden("Bài tập chưa mở nộp.".into()));
+    }
     let is_late = pub_row.due_at.is_some_and(|due| now > due);
     if is_late && pub_row.allow_late == 0 {
         return Err(AppError::Forbidden("Đã quá hạn nộp bài.".to_string()));
@@ -357,7 +390,7 @@ pub async fn submit_assignment(
             "UPDATE submissions SET content = ?, status = ?, submitted_at = NOW(), deleted_at = NULL, updated_at = NOW()
              WHERE id = ?",
         )
-        .bind(payload.content.trim())
+        .bind(content)
         .bind(status)
         .bind(sub.id)
         .execute(&mut *tx)
@@ -372,7 +405,7 @@ pub async fn submit_assignment(
         .bind(&new_pub)
         .bind(pub_row.id)
         .bind(auth.user_id)
-        .bind(payload.content.trim())
+        .bind(content)
         .bind(status)
         .execute(&mut *tx)
         .await?;

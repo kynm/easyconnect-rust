@@ -35,6 +35,36 @@ async fn read_json(resp: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
+async fn assignment_request(
+    app: &axum::Router,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    payload: Value,
+    expected: StatusCode,
+) -> Value {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let diagnostic = if path.starts_with("/api/classes/") {
+        "/api/classes/{token}/join"
+    } else {
+        path
+    };
+    assert_eq!(response.status(), expected, "{diagnostic}");
+    read_json(response).await["data"].clone()
+}
+
 #[tokio::test]
 async fn health_metrics_and_easycheck_removed() {
     let Some(app) = setup_app().await else {
@@ -186,7 +216,7 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
                         "name": "Toán 10A Rust",
                         "subject": "Toán",
                         "grade": "10",
-                        "join_policy": "AUTO_APPROVE"
+                        "join_policy": "REQUIRE_APPROVAL"
                     })
                     .to_string(),
                 ))
@@ -250,7 +280,30 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let join_body = read_json(res).await;
-    assert_eq!(join_body["data"]["membership_status"], "ACTIVE");
+    assert_eq!(join_body["data"]["membership_status"], "PENDING");
+    let queue = assignment_request(
+        &app,
+        Method::GET,
+        &format!("/api/v1/classes/{class_pub}/join-requests"),
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let pending = queue.as_array().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["status"], "PENDING");
+    assert_eq!(pending[0]["public_id"], pending[0]["user_public_id"]);
+    let request_id = pending[0]["public_id"].as_str().unwrap();
+    assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/classes/{class_pub}/join-requests/{request_id}/approve"),
+        &teacher_cookie,
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
 
     // 4. IDOR check: Student MUST be forbidden from reading teacher member roster
     let res = app
@@ -281,6 +334,209 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
     assert_eq!(res.status(), StatusCode::OK);
     let roster = read_json(res).await;
     assert_eq!(roster["data"].as_array().unwrap().len(), 2);
+
+    // Teacher publishes homework to a selected student, then grades the text submission.
+    let assigned_student = roster["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|member| member["role"] == "STUDENT")
+        .unwrap()["user_public_id"]
+        .clone();
+    let homework = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/assignments",
+        &teacher_cookie,
+        json!({"title":"Bài tập kiểm thử", "submission_type":"TEXT"}),
+        StatusCode::OK,
+    )
+    .await;
+    let assignment_id = homework["public_id"].as_str().unwrap();
+    let publish_path = format!("/api/v1/assignments/{assignment_id}/publications");
+    let publication_settings = json!({
+        "class_public_id": class_pub, "assignment_scope": "selected",
+        "student_public_ids": [assigned_student], "allow_resubmit": false
+    });
+    assignment_request(
+        &app,
+        Method::POST,
+        &publish_path,
+        &student_cookie,
+        publication_settings.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let publication = assignment_request(
+        &app,
+        Method::POST,
+        &publish_path,
+        &teacher_cookie,
+        publication_settings.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    let publication_id = publication["public_id"].as_str().unwrap();
+    let repeated = assignment_request(
+        &app,
+        Method::POST,
+        &publish_path,
+        &teacher_cookie,
+        publication_settings,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(repeated["public_id"], publication_id);
+    let visible = assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/learning/assignments",
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        visible
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["public_id"] == publication_id)
+    );
+    let submit_path = format!("/api/v1/submissions/{publication_id}");
+    let submitted = assignment_request(
+        &app,
+        Method::POST,
+        &submit_path,
+        &student_cookie,
+        json!({"content":"Bài làm thử"}),
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &submit_path,
+        &student_cookie,
+        json!({"content":"Nộp lại"}),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let submissions_path = format!("/api/v1/assignment-publications/{publication_id}/submissions");
+    assignment_request(
+        &app,
+        Method::GET,
+        &submissions_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let submissions = assignment_request(
+        &app,
+        Method::GET,
+        &submissions_path,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(submissions[0]["content"], "Bài làm thử");
+    let submission_id = submitted["public_id"].as_str().unwrap();
+    assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/submissions/{submission_id}/grade"),
+        &teacher_cookie,
+        json!({"score":"8.50", "feedback":"Đạt"}),
+        StatusCode::OK,
+    )
+    .await;
+    let graded = assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/learning/assignments",
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        graded
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["public_id"] == publication_id)
+            .unwrap()["score"],
+        "8.50"
+    );
+
+    // A link awaiting approval uses a separate request row and appears just once.
+    let invited_class = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/classes",
+        &teacher_cookie,
+        json!({"name":"Lớp mời kiểm thử", "join_policy":"REQUIRE_APPROVAL"}),
+        StatusCode::OK,
+    )
+    .await;
+    let invited_class_id = invited_class["public_id"].as_str().unwrap();
+    let invite = assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/classes/{invited_class_id}/invite/regenerate"),
+        &teacher_cookie,
+        json!({"approval_mode":"REQUIRE_APPROVAL"}),
+        StatusCode::OK,
+    )
+    .await;
+    let token = invite["token"].as_str().unwrap();
+    for _ in 0..2 {
+        let joined = assignment_request(
+            &app,
+            Method::POST,
+            &format!("/api/classes/{token}/join"),
+            &student_cookie,
+            json!({}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(joined["membership_status"], "PENDING");
+    }
+    let invite_queue = assignment_request(
+        &app,
+        Method::GET,
+        &format!("/api/v1/classes/{invited_class_id}/join-requests"),
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(invite_queue.as_array().unwrap().len(), 1);
+    assert_ne!(
+        invite_queue[0]["public_id"],
+        invite_queue[0]["user_public_id"]
+    );
+    let invite_request_id = invite_queue[0]["public_id"].as_str().unwrap();
+    assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/classes/{invited_class_id}/join-requests/{invite_request_id}/reject"),
+        &teacher_cookie,
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/classes/join",
+        &student_cookie,
+        json!({"class_code":invited_class["class_code"]}),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
 
     // 6. Logout revokes session
     let res = app
@@ -768,6 +1024,19 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
+    let resumed = assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/attempts/start/{assign_pub}"),
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(resumed["attempt_public_id"], attempt_pub);
+    assert_eq!(resumed["expires_at"], start_body["data"]["expires_at"]);
+    assert_eq!(resumed["questions"][0]["student_answer"], correct_opt_id);
+
     let res = app
         .clone()
         .oneshot(
@@ -801,6 +1070,115 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(read_json(res).await["data"]["final_score"], "5.00");
 
+    let review_path = format!("/api/v1/attempts/{attempt_pub}/review");
+    let result = assignment_request(
+        &app,
+        Method::GET,
+        &review_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(result["final_score"], "5.00");
+    assert_eq!(result["questions"][0]["awarded_score"], "5.00");
+
+    sqlx::query(
+        "UPDATE quiz_assignments SET show_score_policy = 'AFTER_CLOSE',
+                show_answer_policy = 'AFTER_CLOSE', close_at = NOW() + INTERVAL 1 HOUR
+         WHERE public_id = ?",
+    )
+    .bind(&assign_pub)
+    .execute(&db)
+    .await
+    .unwrap();
+    let waiting = assignment_request(
+        &app,
+        Method::GET,
+        &review_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(waiting["final_score"].is_null());
+    assert_eq!(waiting["show_answers"], false);
+    assert!(waiting["questions"][0]["awarded_score"].is_null());
+    assert!(
+        waiting["questions"][0]["options"][0]
+            .get("is_correct")
+            .is_none()
+    );
+    let repeated_submit = assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/attempts/{attempt_pub}/submit"),
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(repeated_submit["final_score"].is_null());
+    let history = assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/attempts",
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(history[0]["public_id"], attempt_pub);
+    assert!(history[0]["final_score"].is_null());
+    let dashboard_results = assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/learning/results",
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        dashboard_results["quiz_attempts"][0]["attempt_public_id"],
+        attempt_pub
+    );
+    assert!(dashboard_results["quiz_attempts"][0]["final_score"].is_null());
+
+    sqlx::query(
+        "UPDATE quiz_assignments SET close_at = NOW() - INTERVAL 1 MINUTE WHERE public_id = ?",
+    )
+    .bind(&assign_pub)
+    .execute(&db)
+    .await
+    .unwrap();
+    let released = assignment_request(
+        &app,
+        Method::GET,
+        &review_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(released["final_score"], "5.00");
+    assert_eq!(released["show_answers"], true);
+    sqlx::query(
+        "UPDATE quiz_assignments SET show_score_policy = 'TEACHER_PUBLISH', show_answer_policy = 'NEVER'
+         WHERE public_id = ?",
+    )
+    .bind(&assign_pub).execute(&db).await.unwrap();
+    let waiting = assignment_request(
+        &app,
+        Method::GET,
+        &review_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(waiting["final_score"].is_null());
+
     // 6. Teacher adjusts score with mandatory reason >= 3 chars (EC-QUIZ-005)
     let res = app
         .clone()
@@ -820,6 +1198,28 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(read_json(res).await["data"]["final_score"], "4.50");
+    let published = assignment_request(
+        &app,
+        Method::GET,
+        &review_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(published["final_score"], "4.50");
+    assert_eq!(published["show_answers"], false);
+    let analytics = assignment_request(
+        &app,
+        Method::GET,
+        &format!("/api/v1/quizzes/{quiz_pub}/analytics"),
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(analytics["submitted_attempts"], 1);
+    assert_eq!(analytics["question_breakdown"][0]["correct_count"], 1);
 
     // 7. Teacher reads paginated gradebook (25/page)
     let res = app

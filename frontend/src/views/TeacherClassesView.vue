@@ -8,7 +8,8 @@ const loading = ref(true)
 const search = ref('')
 const statusFilter = ref<'ALL' | 'ACTIVE' | 'ARCHIVED'>('ALL')
 const showCreate = ref(false)
-const form = ref({ name: '', subject: '', grade: '', school_year: '', join_policy: 'AUTO_APPROVE' })
+const initialClass = () => ({ name: '', subject: '', grade: '', school_year: '', description: '', join_policy: 'REQUIRE_APPROVAL' })
+const form = ref(initialClass())
 const error = ref<string | null>(null)
 const saving = ref(false)
 
@@ -44,7 +45,7 @@ async function createClass() {
       method: 'POST',
       body: JSON.stringify(form.value)
     })
-    form.value = { name: '', subject: '', grade: '', school_year: '', join_policy: 'AUTO_APPROVE' }
+    form.value = initialClass()
     showCreate.value = false
     await loadClasses()
   } catch (e: unknown) {
@@ -105,10 +106,14 @@ async function toggleArchive(cls: ClassItem) {
           <label class="mb-1 block text-xs font-semibold text-slate-600">Chính sách tham gia</label>
           <select v-model="form.join_policy" class="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm">
             <option value="AUTO_APPROVE">Tự động duyệt</option>
-            <option value="APPROVAL_REQUIRED">Cần giáo viên duyệt</option>
+            <option value="REQUIRE_APPROVAL">Cần giáo viên duyệt</option>
             <option value="CLOSED">Đóng ghi danh</option>
           </select>
         </div>
+        <label class="sm:col-span-2 block text-xs font-semibold text-slate-600">
+          Mô tả / Thông báo giới thiệu
+          <textarea v-model="form.description" rows="3" class="mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+        </label>
         <div class="sm:col-span-2 flex justify-end">
           <button type="submit" :disabled="saving" class="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700">
             {{ saving ? 'Đang tạo...' : 'Xác nhận tạo lớp' }}

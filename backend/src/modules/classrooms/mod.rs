@@ -346,14 +346,19 @@ pub async fn join_class(
     .fetch_optional(&state.db)
     .await?;
 
-    if let Some(status) = existing
+    if let Some(status) = existing.as_deref()
         && (status.eq_ignore_ascii_case("ACTIVE") || status.eq_ignore_ascii_case("PENDING"))
     {
         return Ok(Json(ApiResponse::ok(JoinClassResponse {
             class_public_id: cls.public_id,
             class_name: cls.name,
-            membership_status: status,
+            membership_status: status.to_owned(),
         })));
+    }
+    if existing.as_deref() == Some("REJECTED") {
+        return Err(AppError::Forbidden(
+            "Yêu cầu tham gia lớp trước đó đã bị từ chối.".into(),
+        ));
     }
 
     let membership_status = if cls.join_policy.eq_ignore_ascii_case("AUTO_APPROVE")

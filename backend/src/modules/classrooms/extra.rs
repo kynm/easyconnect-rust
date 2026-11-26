@@ -1,6 +1,7 @@
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
+use crate::modules::examinations::extra::load_student_attempt_results;
 use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::extract::{Path, State};
@@ -257,12 +258,21 @@ pub async fn regenerate_invitation(
     let token_hash = hex::encode(Sha256::digest(plain_token.as_bytes()));
     let inv_pub = new_public_id();
 
-    let approval_mode = payload
+    let requested_mode = payload
         .approval_mode
         .as_deref()
         .unwrap_or("MANUAL")
         .trim()
         .to_ascii_uppercase();
+    let approval_mode = match requested_mode.as_str() {
+        "MANUAL" | "REQUIRE_APPROVAL" => "REQUIRE_APPROVAL".to_owned(),
+        "AUTO" | "AUTO_APPROVE" => "AUTO_APPROVE".to_owned(),
+        _ => {
+            return Err(AppError::Validation(
+                "Chế độ duyệt liên kết mời không hợp lệ.".into(),
+            ));
+        }
+    };
     let expires_at = payload
         .expires_days
         .filter(|&d| d > 0 && d <= 365)
@@ -320,13 +330,20 @@ pub async fn list_join_requests(
     let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
 
     let rows = sqlx::query_as::<_, JoinRequestDto>(
-        "SELECT cjr.public_id, u.public_id AS user_public_id, u.name AS user_name, u.email AS user_email,
-                cjr.status, cjr.created_at
-         FROM class_join_requests cjr
-         JOIN users u ON u.id = cjr.user_id
-         WHERE cjr.class_id = ?
-         ORDER BY FIELD(cjr.status, 'PENDING', 'APPROVED', 'REJECTED'), cjr.created_at DESC",
+        "SELECT public_id, user_public_id, user_name, user_email, status, created_at FROM (
+             SELECT cjr.public_id, u.public_id AS user_public_id, u.name AS user_name,
+                    u.email AS user_email, cjr.status, cjr.created_at
+             FROM class_join_requests cjr JOIN users u ON u.id = cjr.user_id WHERE cjr.class_id = ?
+             UNION ALL
+             SELECT u.public_id, u.public_id, u.name, u.email, cm.status, cm.created_at
+             FROM class_members cm JOIN users u ON u.id = cm.user_id
+             WHERE cm.class_id = ? AND cm.role = 'STUDENT' AND cm.status = 'PENDING'
+               AND NOT EXISTS (SELECT 1 FROM class_join_requests r
+                               WHERE r.class_id = cm.class_id AND r.user_id = cm.user_id AND r.status = 'PENDING')
+         ) requests
+         ORDER BY FIELD(status, 'PENDING', 'APPROVED', 'REJECTED'), created_at DESC",
     )
+    .bind(class_id)
     .bind(class_id)
     .fetch_all(&state.db)
     .await?;
@@ -339,55 +356,7 @@ pub async fn approve_join_request(
     auth: AuthContext,
     Path((class_pub, req_pub)): Path<(String, String)>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &class_pub).await?;
-    if !is_valid_public_id(&req_pub) {
-        return Err(AppError::NotFound(
-            "Không tìm thấy yêu cầu tham gia.".to_string(),
-        ));
-    }
-
-    let mut tx = state.db.begin().await?;
-    #[derive(FromRow)]
-    struct ReqRow {
-        id: u64,
-        user_id: u64,
-        status: String,
-    }
-    let req = sqlx::query_as::<_, ReqRow>(
-        "SELECT id, user_id, status FROM class_join_requests WHERE public_id = ? AND class_id = ? FOR UPDATE",
-    )
-    .bind(&req_pub)
-    .bind(class_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Không tìm thấy yêu cầu tham gia.".to_string()))?;
-
-    if !req.status.eq_ignore_ascii_case("PENDING") {
-        return Err(AppError::Conflict(
-            "Yêu cầu đã được xử lý trước đó.".to_string(),
-        ));
-    }
-
-    sqlx::query(
-        "UPDATE class_join_requests SET status = 'APPROVED', reviewed_by = ?, reviewed_at = NOW(), updated_at = NOW() WHERE id = ?",
-    )
-    .bind(auth.user_id)
-    .bind(req.id)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        "INSERT INTO class_members (class_id, user_id, role, status, joined_at, created_at, updated_at)
-         VALUES (?, ?, 'STUDENT', 'ACTIVE', NOW(), NOW(), NOW())
-         ON DUPLICATE KEY UPDATE status = 'ACTIVE', joined_at = COALESCE(joined_at, NOW()), updated_at = NOW()",
-    )
-    .bind(class_id)
-    .bind(req.user_id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-
+    review_join_request(&state, &auth, &class_pub, &req_pub, true).await?;
     Ok(Json(ApiResponse::ok(json!({ "approved": true }))))
 }
 
@@ -396,32 +365,141 @@ pub async fn reject_join_request(
     auth: AuthContext,
     Path((class_pub, req_pub)): Path<(String, String)>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &class_pub).await?;
-    if !is_valid_public_id(&req_pub) {
-        return Err(AppError::NotFound(
-            "Không tìm thấy yêu cầu tham gia.".to_string(),
-        ));
-    }
-
-    let affected = sqlx::query(
-        "UPDATE class_join_requests
-         SET status = 'REJECTED', reviewed_by = ?, reviewed_at = NOW(), updated_at = NOW()
-         WHERE public_id = ? AND class_id = ? AND status = 'PENDING'",
-    )
-    .bind(auth.user_id)
-    .bind(&req_pub)
-    .bind(class_id)
-    .execute(&state.db)
-    .await?
-    .rows_affected();
-
-    if affected == 0 {
-        return Err(AppError::Conflict(
-            "Yêu cầu không tồn tại hoặc đã được xử lý.".to_string(),
-        ));
-    }
+    review_join_request(&state, &auth, &class_pub, &req_pub, false).await?;
     Ok(Json(ApiResponse::ok(json!({ "rejected": true }))))
+}
+
+async fn review_join_request(
+    state: &AppState,
+    auth: &AuthContext,
+    class_pub: &str,
+    req_pub: &str,
+    approve: bool,
+) -> AppResult<()> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, class_pub).await?;
+    if !is_valid_public_id(req_pub) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy yêu cầu tham gia.".into(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query_scalar::<_, u64>("SELECT id FROM classes WHERE id = ? FOR UPDATE")
+        .bind(class_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+    #[derive(FromRow)]
+    struct RequestRow {
+        id: u64,
+        user_id: u64,
+        status: String,
+        invitation_id: Option<u64>,
+    }
+
+    let request = sqlx::query_as::<_, RequestRow>(
+        "SELECT id, user_id, status, invitation_id
+         FROM class_join_requests WHERE public_id = ? AND class_id = ? FOR UPDATE",
+    )
+    .bind(req_pub)
+    .bind(class_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let student_id = if let Some(request) = request.as_ref() {
+        if request.status != "PENDING" {
+            return Err(AppError::Conflict("Yêu cầu đã được xử lý trước đó.".into()));
+        }
+        if approve && let Some(invitation_id) = request.invitation_id {
+            let limit: Option<u32> = sqlx::query_scalar(
+                "SELECT max_members FROM class_invitations WHERE id = ? AND class_id = ?",
+            )
+            .bind(invitation_id)
+            .bind(class_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+            if let Some(limit) = limit {
+                let active: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM class_members WHERE class_id = ? AND status = 'ACTIVE'",
+                )
+                .bind(class_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if active >= i64::from(limit) {
+                    return Err(AppError::Conflict("Lớp học đã đạt sĩ số tối đa.".into()));
+                }
+            }
+        }
+        request.user_id
+    } else {
+        // Code joins in Laravel and Rust were stored as pending member rows.
+        sqlx::query_scalar(
+            "SELECT cm.user_id FROM class_members cm JOIN users u ON u.id = cm.user_id
+             WHERE cm.class_id = ? AND u.public_id = ? AND cm.role = 'STUDENT' AND cm.status = 'PENDING'
+               AND NOT EXISTS (SELECT 1 FROM class_join_requests r
+                               WHERE r.class_id = cm.class_id AND r.user_id = cm.user_id AND r.status = 'PENDING')
+             FOR UPDATE OF cm",
+        )
+        .bind(class_id)
+        .bind(req_pub)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy yêu cầu đang chờ duyệt.".into()))?
+    };
+
+    if let Some(request) = request {
+        sqlx::query(
+            "UPDATE class_join_requests SET status = ?, reviewed_by = ?, reviewed_at = NOW(),
+                    updated_at = NOW() WHERE id = ?",
+        )
+        .bind(if approve { "APPROVED" } else { "REJECTED" })
+        .bind(auth.user_id)
+        .bind(request.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    if approve {
+        sqlx::query(
+            "INSERT INTO class_members (class_id, user_id, role, status, joined_at, created_at, updated_at)
+             VALUES (?, ?, 'STUDENT', 'ACTIVE', NOW(), NOW(), NOW())
+             ON DUPLICATE KEY UPDATE joined_at = IF(role = 'STUDENT', COALESCE(joined_at, NOW()), joined_at),
+                 status = IF(role = 'STUDENT', 'ACTIVE', status), updated_at = NOW()",
+        )
+        .bind(class_id)
+        .bind(student_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE class_members SET status = 'REJECTED', updated_at = NOW()
+             WHERE class_id = ? AND user_id = ? AND role = 'STUDENT' AND status = 'PENDING'",
+        )
+        .bind(class_id)
+        .bind(student_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        if approve {
+            "CLASS_JOIN_REQUEST_APPROVED"
+        } else {
+            "CLASS_JOIN_REQUEST_REJECTED"
+        },
+        Some("Classroom"),
+        Some(class_id),
+        json!({ "request_public_id": req_pub }),
+        None,
+        None,
+    )
+    .await;
+    Ok(())
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -715,31 +793,21 @@ pub async fn learning_results_overview(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    #[derive(Serialize, FromRow)]
-    struct QuizAttemptSummaryRow {
-        attempt_public_id: String,
-        quiz_title: String,
-        class_public_id: String,
-        class_name: String,
-        status: String,
-        final_score: Decimal,
-        submitted_at: Option<chrono::DateTime<chrono::Utc>>,
-    }
-
-    let attempts = sqlx::query_as::<_, QuizAttemptSummaryRow>(
-        "SELECT qa.public_id AS attempt_public_id, q.title AS quiz_title,
-                c.public_id AS class_public_id, c.name AS class_name,
-                qa.status, qa.final_score, qa.submitted_at
-         FROM quiz_attempts qa
-         JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
-         JOIN quizzes q ON q.id = qas.quiz_id
-         JOIN classes c ON c.id = qas.class_id
-         WHERE qa.student_id = ?
-         ORDER BY qa.created_at DESC LIMIT 100",
-    )
-    .bind(auth.user_id)
-    .fetch_all(&state.db)
-    .await?;
+    let attempts: Vec<Value> = load_student_attempt_results(&state.db, auth.user_id)
+        .await?
+        .into_iter()
+        .map(|attempt| {
+            json!({
+                "attempt_public_id": attempt.public_id,
+                "quiz_title": attempt.quiz_title,
+                "class_public_id": attempt.class_public_id,
+                "class_name": attempt.class_name,
+                "status": attempt.status,
+                "final_score": attempt.final_score,
+                "submitted_at": attempt.submitted_at,
+            })
+        })
+        .collect();
 
     #[derive(Serialize, FromRow)]
     struct SubmissionSummaryRow {
@@ -756,7 +824,10 @@ pub async fn learning_results_overview(
     let submissions = sqlx::query_as::<_, SubmissionSummaryRow>(
         "SELECT s.public_id AS submission_public_id, a.title AS assignment_title,
                 c.public_id AS class_public_id, c.name AS class_name,
-                s.status, s.score, s.feedback, s.submitted_at
+                s.status,
+                CASE WHEN a.type != 'ESSAY' OR s.result_published_at IS NOT NULL THEN s.score END AS score,
+                CASE WHEN a.type != 'ESSAY' OR s.result_published_at IS NOT NULL THEN s.feedback END AS feedback,
+                s.submitted_at
          FROM submissions s
          JOIN assignment_publications ap ON ap.id = s.assignment_publication_id
          JOIN assignments a ON a.id = ap.assignment_id

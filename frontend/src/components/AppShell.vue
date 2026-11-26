@@ -16,6 +16,7 @@ const route = useRoute()
 const router = useRouter()
 
 const collapsed = ref(false)
+const mobileMenuOpen = ref(false)
 const notifOpen = ref(false)
 const notifs = ref<NotificationItem[]>([])
 
@@ -48,16 +49,17 @@ const navItems = computed(() => {
   }
   if (activeSection.value === 'teacher') {
     return [
-      { to: '/teacher/dashboard', label: 'Tổng quan', short: 'Tổng quan' },
+      { to: '/teacher/dashboard', label: 'Dashboard', short: 'Tổng quan' },
       { to: '/teacher/classes', label: 'Lớp học', short: 'Lớp học' },
-      { to: '/teacher/content', label: 'Nội dung & Tệp', short: 'Nội dung' },
-      { to: '/teacher/assignments', label: 'Bài tập', short: 'Bài tập' },
+      { to: '/teacher/content', label: 'Kho học liệu', short: 'Học liệu' },
+      { to: '/teacher/assignments', label: 'Bài tập & Chấm bài', short: 'Bài tập' },
       { to: '/teacher/questions', label: 'Ngân hàng câu hỏi', short: 'Câu hỏi' },
-      { to: '/teacher/exam-import', label: 'Nhập đề thông minh', short: 'Nhập đề' },
-      { to: '/teacher/quizzes', label: 'Đề kiểm tra', short: 'Đề thi' },
+      { to: '/teacher/exam-import', label: 'Nhập đề từ Word/Excel', short: 'Nhập đề' },
+      { to: '/teacher/quizzes', label: 'Đề kiểm tra & Kết quả', short: 'Đề thi' },
       { to: '/teacher/connect-google-drive', label: 'Google Drive', short: 'Drive' },
-      { to: '/teacher/subscription', label: 'Gói dịch vụ', short: 'Gói' },
-      { to: '/teacher/settings', label: 'Cài đặt & Tên miền', short: 'Cài đặt' }
+      { to: '/teacher/subscription', label: 'Gói dịch vụ & Quota', short: 'Gói' },
+      { to: '/teacher/settings', label: 'Cài đặt & Kết nối', short: 'Cài đặt' },
+      { to: '/huong-dan-cai-dat', label: 'Cài đặt lên điện thoại', short: 'Cài ứng dụng' }
     ]
   }
   return [
@@ -69,7 +71,8 @@ const navItems = computed(() => {
   ]
 })
 
-const mobileBottomNav = computed(() => navItems.value.slice(0, 5))
+const hasMoreNavigation = computed(() => navItems.value.length > 5)
+const mobileBottomNav = computed(() => navItems.value.slice(0, hasMoreNavigation.value ? 4 : 5))
 
 onMounted(async () => {
   if (!auth.loaded) {
@@ -106,6 +109,7 @@ async function onLogout() {
 
 <template>
   <div class="min-h-screen bg-slate-50 text-slate-900 lg:flex">
+    <a href="#ec-main" class="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-white focus:p-3">Đến nội dung chính</a>
     <!-- Desktop Sidebar -->
     <aside
       class="hidden shrink-0 flex-col border-r border-slate-200 bg-white lg:flex"
@@ -231,22 +235,32 @@ async function onLogout() {
         </div>
       </header>
 
-      <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6">
+      <main id="ec-main" tabindex="-1" class="mx-auto w-full max-w-7xl flex-1 px-4 py-6">
         <slot />
       </main>
     </div>
 
-    <!-- Mobile Bottom Bar (<=5 items, 44px touch targets) -->
-    <nav class="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white lg:hidden">
+    <nav v-show="mobileMenuOpen && hasMoreNavigation" id="workspace-mobile-menu" aria-label="Tất cả chức năng"
+      class="fixed inset-x-0 bottom-[52px] z-40 max-h-[60dvh] overflow-y-auto rounded-t-2xl border bg-white p-3 shadow-xl lg:hidden"
+      @keydown.esc="mobileMenuOpen = false">
+      <router-link v-for="item in navItems" :key="item.to" :to="item.to"
+        class="flex min-h-[44px] items-center rounded-lg px-3 text-sm font-medium hover:bg-blue-50"
+        @click="mobileMenuOpen = false">{{ item.label }}</router-link>
+    </nav>
+    <nav aria-label="Điều hướng nhanh" class="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white lg:hidden">
       <router-link
         v-for="item in mobileBottomNav"
         :key="item.to"
         :to="item.to"
         class="flex min-h-[52px] flex-col items-center justify-center px-1 text-[11px] font-semibold"
         :class="route.path.startsWith(item.to) ? 'text-blue-600' : 'text-slate-500'"
+        @click="mobileMenuOpen = false"
       >
         <span class="truncate">{{ item.short }}</span>
       </router-link>
+      <button v-if="hasMoreNavigation" type="button" aria-controls="workspace-mobile-menu"
+        :aria-expanded="mobileMenuOpen" class="min-h-[52px] px-1 text-[11px] font-semibold text-slate-700"
+        @click="mobileMenuOpen = !mobileMenuOpen" @keydown.esc="mobileMenuOpen = false">{{ mobileMenuOpen ? 'Đóng' : 'Thêm' }}</button>
     </nav>
   </div>
 </template>

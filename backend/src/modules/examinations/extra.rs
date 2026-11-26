@@ -5,10 +5,11 @@ use crate::shared::{ApiResponse, is_valid_public_id};
 use axum::extract::{Path, Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::FromRow;
+use sqlx::{FromRow, MySql, MySqlPool, Transaction};
 use std::collections::HashMap;
 
 pub fn extra_router() -> Router<AppState> {
@@ -112,37 +113,126 @@ pub async fn list_quiz_assignments(
     Ok(Json(ApiResponse::ok(rows)))
 }
 
+#[derive(Debug, FromRow)]
+pub(super) struct ResultAccess {
+    show_score_policy: String,
+    show_answer_policy: String,
+    assignment_status: String,
+    effective_close_at: Option<DateTime<Utc>>,
+    graded_at: Option<DateTime<Utc>>,
+    has_ungraded_questions: bool,
+}
+
+impl ResultAccess {
+    pub(super) async fn for_attempt(tx: &mut Transaction<'_, MySql>, id: u64) -> AppResult<Self> {
+        let access = sqlx::query_as::<_, Self>(
+            "SELECT qas.show_score_policy, qas.show_answer_policy, qas.status AS assignment_status,
+                    COALESCE(qso.close_at, qas.close_at) AS effective_close_at, qa.graded_at,
+                    EXISTS(SELECT 1 FROM attempt_questions aq
+                           WHERE aq.quiz_attempt_id = qa.id AND aq.earned_score IS NULL) AS has_ungraded_questions
+             FROM quiz_attempts qa
+             JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
+             LEFT JOIN quiz_student_overrides qso ON qso.quiz_assignment_id = qas.id AND qso.student_id = qa.student_id
+             WHERE qa.id = ?",
+        )
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+        Ok(access)
+    }
+
+    pub(super) fn can_show_score(&self, status: &str) -> bool {
+        !self.has_ungraded_questions && self.released(&self.show_score_policy, status)
+    }
+
+    fn can_show_answers(&self, status: &str) -> bool {
+        self.released(&self.show_answer_policy, status)
+    }
+
+    fn released(&self, policy: &str, status: &str) -> bool {
+        if !matches!(
+            status,
+            "SUBMITTED" | "TIMED_OUT" | "GRADED" | "EXPIRED_SUBMITTED"
+        ) {
+            return false;
+        }
+        match policy {
+            "IMMEDIATELY" | "AFTER_SUBMIT" => true,
+            "AFTER_CLOSE" => {
+                self.assignment_status == "CLOSED"
+                    || self
+                        .effective_close_at
+                        .is_some_and(|close| Utc::now() > close)
+            }
+            "TEACHER_PUBLISH" => status == "GRADED" || self.graded_at.is_some(),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, FromRow)]
 pub struct MyAttemptDto {
     pub public_id: String,
     pub assignment_public_id: String,
+    #[serde(skip_serializing)]
+    pub class_public_id: String,
     pub quiz_title: String,
     pub class_name: String,
     pub attempt_number: u16,
     pub status: String,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub final_score: Decimal,
+    pub final_score: Option<Decimal>,
 }
 
 pub async fn list_my_attempts(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> AppResult<Json<ApiResponse<Vec<MyAttemptDto>>>> {
-    let rows = sqlx::query_as::<_, MyAttemptDto>(
-        "SELECT qa.public_id, qas.public_id AS assignment_public_id, q.title AS quiz_title, c.name AS class_name,
-                qa.attempt_number, qa.status, qa.started_at, qa.submitted_at, qa.final_score
+    let attempts = load_student_attempt_results(&state.db, auth.user_id).await?;
+    Ok(Json(ApiResponse::ok(attempts)))
+}
+
+pub(crate) async fn load_student_attempt_results(
+    db: &MySqlPool,
+    user_id: u64,
+) -> AppResult<Vec<MyAttemptDto>> {
+    #[derive(FromRow)]
+    struct AttemptRecord {
+        #[sqlx(flatten)]
+        attempt: MyAttemptDto,
+        #[sqlx(flatten)]
+        access: ResultAccess,
+    }
+
+    let rows = sqlx::query_as::<_, AttemptRecord>(
+        "SELECT qa.public_id, qas.public_id AS assignment_public_id, q.title AS quiz_title,
+                c.public_id AS class_public_id, c.name AS class_name,
+                qa.attempt_number, qa.status, qa.started_at, qa.submitted_at, qa.final_score,
+                qas.show_score_policy, qas.show_answer_policy, qas.status AS assignment_status,
+                COALESCE(qso.close_at, qas.close_at) AS effective_close_at, qa.graded_at,
+                EXISTS(SELECT 1 FROM attempt_questions aq
+                       WHERE aq.quiz_attempt_id = qa.id AND aq.earned_score IS NULL) AS has_ungraded_questions
          FROM quiz_attempts qa
          JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
          JOIN quizzes q ON q.id = qas.quiz_id
          JOIN classes c ON c.id = qas.class_id
+         LEFT JOIN quiz_student_overrides qso ON qso.quiz_assignment_id = qas.id AND qso.student_id = qa.student_id
          WHERE qa.student_id = ?
-         ORDER BY qa.created_at DESC LIMIT 100",
+         ORDER BY qa.created_at DESC, qa.id DESC LIMIT 100",
     )
-    .bind(auth.user_id)
-    .fetch_all(&state.db)
+    .bind(user_id)
+    .fetch_all(db)
     .await?;
-    Ok(Json(ApiResponse::ok(rows)))
+    Ok(rows
+        .into_iter()
+        .map(|mut row| {
+            if !row.access.can_show_score(&row.attempt.status) {
+                row.attempt.final_score = None;
+            }
+            row.attempt
+        })
+        .collect())
 }
 
 pub async fn review_attempt(
@@ -161,18 +251,22 @@ pub async fn review_attempt(
         owner_teacher_id: u64,
         status: String,
         final_score: Decimal,
-        show_score_policy: String,
-        show_answer_policy: String,
+        #[sqlx(flatten)]
+        access: ResultAccess,
         quiz_title: String,
     }
 
     let meta = sqlx::query_as::<_, AttemptMeta>(
-        "SELECT qa.id, qa.student_id, c.owner_teacher_id, qa.status, qa.final_score,
-                qas.show_score_policy, qas.show_answer_policy, q.title AS quiz_title
+        "SELECT qa.id, qa.student_id, c.owner_teacher_id, qa.status, qa.final_score, q.title AS quiz_title,
+                qas.show_score_policy, qas.show_answer_policy, qas.status AS assignment_status,
+                COALESCE(qso.close_at, qas.close_at) AS effective_close_at, qa.graded_at,
+                EXISTS(SELECT 1 FROM attempt_questions aq
+                       WHERE aq.quiz_attempt_id = qa.id AND aq.earned_score IS NULL) AS has_ungraded_questions
          FROM quiz_attempts qa
          JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
          JOIN quizzes q ON q.id = qas.quiz_id
          JOIN classes c ON c.id = qas.class_id
+         LEFT JOIN quiz_student_overrides qso ON qso.quiz_assignment_id = qas.id AND qso.student_id = qa.student_id
          WHERE qa.public_id = ? LIMIT 1",
     )
     .bind(&attempt_pub)
@@ -187,11 +281,8 @@ pub async fn review_attempt(
         ));
     }
 
-    let is_finished = !meta.status.eq_ignore_ascii_case("IN_PROGRESS");
-    let show_score =
-        is_teacher || (is_finished && !meta.show_score_policy.eq_ignore_ascii_case("NEVER"));
-    let show_answers =
-        is_teacher || (is_finished && !meta.show_answer_policy.eq_ignore_ascii_case("NEVER"));
+    let show_score = is_teacher || meta.access.can_show_score(&meta.status);
+    let show_answers = is_teacher || meta.access.can_show_answers(&meta.status);
 
     #[derive(FromRow)]
     struct QRow {
@@ -206,8 +297,8 @@ pub async fn review_attempt(
     }
 
     let qrows = sqlx::query_as::<_, QRow>(
-        "SELECT display_order, question_type, question_content_snapshot, score, options_snapshot,
-                student_answer, is_correct, awarded_score
+        "SELECT display_order, question_type, content AS question_content_snapshot, score, options_snapshot,
+                student_answer, is_correct, earned_score AS awarded_score
          FROM attempt_questions WHERE quiz_attempt_id = ? ORDER BY display_order ASC",
     )
     .bind(meta.id)
@@ -217,14 +308,12 @@ pub async fn review_attempt(
     let items: Vec<Value> = qrows
         .into_iter()
         .map(|q| {
-            let mut opts = q.options_snapshot.map(|j| j.0).unwrap_or_else(|| json!([]));
-            if !show_answers && let Some(arr) = opts.as_array_mut() {
-                for o in arr.iter_mut() {
-                    if let Some(obj) = o.as_object_mut() {
-                        obj.remove("is_correct");
-                    }
-                }
-            }
+            let snapshot = q.options_snapshot.map(|j| j.0);
+            let opts = if show_answers {
+                snapshot.unwrap_or_else(|| json!([]))
+            } else {
+                json!(super::sanitize_options_for_student(snapshot))
+            };
             json!({
                 "display_order": q.display_order,
                 "question_type": q.question_type,
@@ -233,7 +322,7 @@ pub async fn review_attempt(
                 "options": opts,
                 "student_answer": q.student_answer.map(|j| j.0),
                 "is_correct": if show_answers { q.is_correct.map(|v| v == 1) } else { None },
-                "awarded_score": if show_score { q.awarded_score } else { None },
+                "awarded_score": if show_score && show_answers { q.awarded_score } else { None },
             })
         })
         .collect();
@@ -278,7 +367,7 @@ pub async fn quiz_analytics(
         "SELECT qa.final_score
          FROM quiz_attempts qa
          JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
-         WHERE qas.quiz_id = ? AND qa.status IN ('SUBMITTED', 'GRADED', 'EXPIRED_SUBMITTED')",
+         WHERE qas.quiz_id = ? AND qa.status IN ('SUBMITTED', 'GRADED', 'TIMED_OUT', 'EXPIRED_SUBMITTED')",
     )
     .bind(quiz.id)
     .fetch_all(&state.db)
@@ -327,11 +416,11 @@ pub async fn quiz_analytics(
         is_correct: Option<i8>,
     }
     let qstats = sqlx::query_as::<_, QStatRow>(
-        "SELECT aq.display_order, aq.question_content_snapshot, aq.is_correct
+        "SELECT aq.display_order, aq.content AS question_content_snapshot, aq.is_correct
          FROM attempt_questions aq
          JOIN quiz_attempts qa ON qa.id = aq.quiz_attempt_id
          JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
-         WHERE qas.quiz_id = ? AND qa.status IN ('SUBMITTED', 'GRADED', 'EXPIRED_SUBMITTED')",
+         WHERE qas.quiz_id = ? AND qa.status IN ('SUBMITTED', 'GRADED', 'TIMED_OUT', 'EXPIRED_SUBMITTED')",
     )
     .bind(quiz.id)
     .fetch_all(&state.db)

@@ -28,7 +28,7 @@ const attempt = ref<AttemptPayload | null>(null)
 const currentIndex = ref(0)
 const remainingSeconds = ref(0)
 const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
-const submittedResult = ref<{ status: string; final_score: string } | null>(null)
+const submittedResult = ref<{ status: string; final_score: string | null } | null>(null)
 const error = ref<string | null>(null)
 let timerHandle: number | null = null
 
@@ -114,7 +114,7 @@ async function selectOption(question: AttemptQuestion, optionId: number) {
 async function submitExam() {
   if (!attempt.value || submittedResult.value) return
   try {
-    const res = await apiRequest<{ status: string; final_score: string }>(
+    const res = await apiRequest<{ status: string; final_score: string | null }>(
       `/api/v1/attempts/${attempt.value.attempt_public_id}/submit`,
       { method: 'POST' }
     )
@@ -144,7 +144,10 @@ async function submitExam() {
       <div v-else-if="submittedResult" class="rounded-2xl border border-emerald-200 bg-white p-8 text-center shadow-sm">
         <h1 class="text-2xl font-bold text-slate-900">Đã nộp bài kiểm tra</h1>
         <p class="mt-2 text-sm text-slate-600">Trạng thái: {{ submittedResult.status }}</p>
-        <p class="mt-4 text-4xl font-extrabold text-blue-600">{{ submittedResult.final_score }} điểm</p>
+        <p v-if="submittedResult.final_score !== null" class="mt-4 text-4xl font-extrabold text-blue-600">{{ submittedResult.final_score }} điểm</p>
+        <p v-else class="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Điểm sẽ hiển thị khi được công bố.</p>
+        <router-link v-if="attempt" :to="`/student/attempts/${attempt.attempt_public_id}/review`"
+          class="mt-4 inline-flex min-h-[44px] items-center font-semibold text-blue-700">Xem lại bài làm</router-link>
       </div>
 
       <template v-else-if="attempt && currentQuestion">
