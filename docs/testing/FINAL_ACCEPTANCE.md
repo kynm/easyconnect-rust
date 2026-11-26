@@ -10,7 +10,9 @@
 - [x] Password compatibility (`$2y$` Bcrypt verify + Argon2id rehash) & token encryption compatibility (Laravel `Crypt` read-only decrypt + AES-256-GCM) verified by unit tests.
 - [x] Zero `unsafe` code (`#![forbid(unsafe_code)]`), `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -- -D warnings` **0 warnings**.
 - [x] `cargo test --workspace --locked`: **17/17 PASS** (13 unit/Golden Master tests + 4 parallel live MySQL staging integration tests including full Exam start → anti-leakage → autosave → idempotent submit → score adjustment → paginated gradebook).
-- [x] Frontend Vue 3 + TypeScript + Vite PWA: `vue-tsc --noEmit` **0 errors**, `vite build` **2.65s**, `dist/sw.js` generated with private-route cache denylist, official EasyConnect brand logos preserved.
+- [x] Frontend Vue 3 + TypeScript + Vite PWA: `vue-tsc --noEmit` **0 errors**, **Vitest 2/2 PASS**, `vite build` **2.07s**, `dist/sw.js` generated with private-route cache denylist, official EasyConnect brand logos preserved.
+- [x] Single-binary Rust + Vue 3 SPA serving verified by live Microsoft Edge E2E across all **6 viewports (`360/390/430/768/1366/1920px`)**: **24/24 PASS**, `0` overflow, `0` broken images, `0` console/page errors, **`0` outbound EasyCheck requests** (`docs/testing/E2E_TEST_REPORT.md`).
+- [x] Live MySQL Backup & Restore Drill verified: `deploy/windows/backup.ps1` (SHA-256) → full restore → **`84/84` tables & `26/26` users parity** (`docs/migration/DATA_VALIDATION.md`).
 - [x] Live 50/100/300-concurrency staging benchmark: **0 HTTP 5xx**, **p95 = 72.63 ms** at 300 concurrent users (`4,619.4 RPS`).
 - [x] Windows Service scripts (9/9), Apache Reverse Proxy config (`deploy/apache/easyconnect-rust.conf`), Migration Plan, Rollback Plan, Operations Runbook, and Security Policy created.
 
