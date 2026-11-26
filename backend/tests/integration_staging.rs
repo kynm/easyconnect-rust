@@ -1012,14 +1012,27 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
         .unwrap();
     assert_eq!(opts.len(), 2);
     for opt in opts {
+        assert!(opt.get("id").is_none());
+        assert!(easyconnect_server::shared::is_valid_public_id(
+            opt["public_id"].as_str().unwrap()
+        ));
         assert!(
             opt.get("is_correct").is_none(),
             "EC-QUIZ-003 violation: is_correct leaked during active attempt!"
         );
     }
-    let correct_opt_id = opts.iter().find(|o| o["content"] == "4").unwrap()["id"]
-        .as_i64()
+    let correct_opt_id = opts.iter().find(|o| o["content"] == "4").unwrap()["public_id"]
+        .as_str()
         .unwrap();
+    assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/attempts/{attempt_pub}/answers"),
+        &student_cookie,
+        json!({"display_order": 1, "student_answer": easyconnect_server::shared::new_public_id()}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
 
     // 5. Student autosaves answer & submits -> verifies exact 5.00 score + idempotent re-submit
     let res = app
@@ -1051,6 +1064,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     assert_eq!(resumed["attempt_public_id"], attempt_pub);
     assert_eq!(resumed["expires_at"], start_body["data"]["expires_at"]);
     assert_eq!(resumed["questions"][0]["student_answer"], correct_opt_id);
+    assert_eq!(resumed["questions"][0]["options"], json!(opts));
 
     let res = app
         .clone()
@@ -1119,6 +1133,8 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     assert!(waiting["final_score"].is_null());
     assert_eq!(waiting["show_answers"], false);
     assert!(waiting["questions"][0]["awarded_score"].is_null());
+    assert_eq!(waiting["questions"][0]["student_answer"], correct_opt_id);
+    assert_eq!(waiting["questions"][0]["options"], json!(opts));
     assert!(
         waiting["questions"][0]["options"][0]
             .get("is_correct")

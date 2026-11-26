@@ -1,5 +1,7 @@
 # Đối chiếu API
 
+Các endpoint bắt đầu hoặc tiếp tục lượt làm và xem lại trả `options[].public_id` dạng ULID cho từng lựa chọn. Giá trị ổn định theo `attempt_public_id`, thứ tự câu và vị trí đã lưu trong snapshot. `student_answer` trắc nghiệm dùng cùng mã trong phản hồi. Endpoint autosave nhận mã công khai, kiểm tra thuộc câu hỏi và đổi về khóa của snapshot trước khi lưu. Client đã mở lượt làm bằng phiên bản cũ có thể tiếp tục gửi giá trị số thuộc snapshot. Khi triển khai cần dùng Vue và Axum cùng phiên bản. Dữ liệu snapshot, chính sách công bố, bộ chấm và thời hạn máy chủ tiếp tục dùng đường xử lý cũ.
+
 Ma trận gồm 97 mục Laravel dưới `/api/`. Xem [bản đồ route](route-mapping.md) cho các thao tác web, tải tệp, lời mời và callback. Đường dẫn trùng nhau mới là ứng viên tương thích. Cần kiểm tra request, JSON, status, phân trang, validation, kiểm soát truy cập và side effects trước khi chốt từng endpoint.
 
 Tài liệu `easyconnect-api(1).md` của bản cũ mô tả API của portal tích hợp. API tích hợp bị loại theo quy tắc EasyConnect độc lập. API lớp, học liệu, bài tập, khảo thí, hồ sơ và quản trị cần lấy hợp đồng thực tế từ Laravel.

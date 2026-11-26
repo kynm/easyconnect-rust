@@ -12,8 +12,8 @@ interface Review {
     display_order: number
     content: string
     awarded_score: string | null
-    options: Array<{ id: string | number; content: string; is_correct?: boolean }>
-    student_answer: string | number | Array<string | number> | null
+    options: Array<{ public_id: string; content: string; is_correct?: boolean }>
+    student_answer: string | Array<string | null> | null
   }>
 }
 
@@ -29,9 +29,8 @@ onMounted(async () => {
   }
 })
 
-function chosen(answer: Review['questions'][number]['student_answer'], optionId: string | number) {
-  return (Array.isArray(answer) ? answer : [answer]).some((value) =>
-    value !== null && String(value) === String(optionId))
+function chosen(answer: Review['questions'][number]['student_answer'], optionId: string) {
+  return Array.isArray(answer) ? answer.includes(optionId) : answer === optionId
 }
 </script>
 
@@ -53,10 +52,10 @@ function chosen(answer: Review['questions'][number]['student_answer'], optionId:
           </h2>
           <p class="whitespace-pre-wrap break-words">{{ question.content }}</p>
           <ul v-if="question.options.length" class="space-y-2">
-            <li v-for="option in question.options" :key="option.id" class="flex flex-wrap justify-between gap-2 rounded-lg border p-2 text-sm">
+            <li v-for="option in question.options" :key="option.public_id" class="flex flex-wrap justify-between gap-2 rounded-lg border p-2 text-sm">
               <span>{{ option.content }}</span>
-              <span v-if="option.is_correct || chosen(question.student_answer, option.id)" class="font-semibold text-slate-700">
-                {{ [option.is_correct ? 'Đáp án đúng' : '', chosen(question.student_answer, option.id) ? 'Đã chọn' : ''].filter(Boolean).join(' · ') }}
+              <span v-if="option.is_correct || chosen(question.student_answer, option.public_id)" class="font-semibold text-slate-700">
+                {{ [option.is_correct ? 'Đáp án đúng' : '', chosen(question.student_answer, option.public_id) ? 'Đã chọn' : ''].filter(Boolean).join(' · ') }}
               </span>
             </li>
           </ul>

@@ -16,6 +16,7 @@ Ngày 26/11/2026. Đối chiếu cục bộ dùng Laravel/SQLite fixture và Axu
 | Điều hướng, dashboard và chi tiết lớp | `node tests/e2e/workspace-ui.mjs` trên bản build cùng Axum staging | 30 ca hiển thị Rust Pass, gồm giữ trạng thái thu gọn, đóng hộp tạo lớp bằng Esc, menu chuyên mục di động, mở tab chia sẻ và lưu tên lớp qua tải lại |
 | Tham chiếu workspace | `EC_VISUAL_SCOPE=workspace` với `node tests/visual/legacy-fixture.mjs` | 30 ca hiển thị Laravel Pass trên năm màn hình. Dữ liệu tổng hợp được tạo riêng cho từng hệ thống. |
 | Lưu trữ và khôi phục lớp | `wave_b_security_files_range206_comments_and_exam_upload` qua Cargo | Pass kiểm số lớp sau khi lưu trữ, gói giới hạn, gói không giới hạn và gửi lại yêu cầu khôi phục |
+| Lựa chọn trắc nghiệm | `full_exam_lifecycle_score_adjust_roadmap_and_seo` và `public_options_preserve_old_answers_and_hide_grading_fields` qua Cargo | Pass dùng mã công khai qua bắt đầu, autosave, tải lại và xem kết quả, từ chối mã lạ và giữ kết quả chấm. Unit test đối chiếu câu trả lời số lưu từ trước. |
 | Giao dịch nghiệp vụ | `node scripts/e2e-parity-smoke.mjs` trên Axum staging | Pass SW đã điều khiển trang, giáo viên/học sinh đăng nhập, tạo lớp và duyệt yêu cầu, giao/nộp/chấm bài tập, bảng điểm, làm và xem lại bài kiểm tra |
 | Hướng dẫn và bảng giá | `node tests/e2e/public-guides-pricing.mjs` | Pass URL vai trò, tìm bài, chuyển bài, phóng to ảnh và thẻ gói từ API |
 | Cài đặt PWA | `node tests/e2e/install-guide.mjs` | Pass phát hiện desktop và iPhone mô phỏng, chọn hướng dẫn khác, ảnh, poster và FAQ |

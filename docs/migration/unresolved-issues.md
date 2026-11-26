@@ -2,7 +2,6 @@
 
 | Mức | Bề mặt | Bằng chứng hoặc việc còn thiếu |
 |---|---|---|
-| P0 | Định danh lựa chọn bài thi | Rà soát tĩnh cho thấy `backend/src/modules/examinations/mod.rs` sao chép `question_options.id` vào snapshot rồi trả phần tử đáp án qua `sanitize_options_for_student`, hàm chỉ loại cờ đúng/sai. Cần hợp đồng định danh công khai và tương thích lượt đang làm. Chưa sửa trong lát UI. |
 | P0 | Khôi phục qua email | Đã nối form yêu cầu và màn hình đặt lại vào API Rust. Handler yêu cầu hiện ghi hash vào bảng reset nhưng chưa gọi dịch vụ gửi thư. Hành trình nhận liên kết và dùng mã hợp lệ qua email còn chờ backend và sandbox. |
 | P0 | Hành trình và quyền xuyên tenant | Cần xác minh tài khoản, vai trò chuyên biệt, dữ liệu học sinh và callback OAuth trên tenant sandbox. |
 | P1 | Điều hướng và phiên | Menu tài khoản trên trang chủ đăng nhập, thương hiệu tenant, ghi nhớ đăng nhập và Google dành riêng cho quản trị chưa được chuyển đầy đủ. |
@@ -14,3 +13,5 @@
 Sổ này ghi các nhóm vấn đề đã nhận diện trong lượt audit, bao gồm những nhóm còn cần chia thành lỗi cụ thể theo màn hình.
 
 Đã đóng lỗi hạn mức khi khôi phục lớp. Kịch bản MySQL xác nhận cùng một lớp bị giới hạn khi gói cho phép hai lớp và được khôi phục khi hạn mức là NULL. Số lớp đang hoạt động được cập nhật sau khi lưu trữ hoặc khôi phục. [Báo cáo kiểm thử](test-report.md).
+
+Đã sửa trường khóa nội bộ trong danh sách lựa chọn của bài thi và trong đáp án trắc nghiệm trả qua API. Lựa chọn nhận `public_id` ổn định theo lượt, câu và thứ tự trong snapshot. Autosave đổi về mã lưu trữ để dùng bộ chấm hiện có. Các dạng câu và dữ liệu cũ ngoài phạm vi trắc nghiệm đã kiểm thử vẫn cần đối chiếu. [Hợp đồng API](api-parity.md).

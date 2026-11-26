@@ -308,19 +308,21 @@ pub async fn review_attempt(
     let items: Vec<Value> = qrows
         .into_iter()
         .map(|q| {
-            let snapshot = q.options_snapshot.map(|j| j.0);
-            let opts = if show_answers {
-                snapshot.unwrap_or_else(|| json!([]))
-            } else {
-                json!(super::sanitize_options_for_student(snapshot))
-            };
+            let options = super::snapshot_options(
+                q.options_snapshot.as_ref().map(|j| &j.0),
+                &attempt_pub,
+                q.display_order,
+            );
+            let student_answer = q
+                .student_answer
+                .map(|j| super::present_answer(j.0, &q.question_type, &options));
             json!({
                 "display_order": q.display_order,
                 "question_type": q.question_type,
                 "content": q.question_content_snapshot,
                 "max_score": q.score,
-                "options": opts,
-                "student_answer": q.student_answer.map(|j| j.0),
+                "options": super::present_options(&options, show_answers),
+                "student_answer": student_answer,
                 "is_correct": if show_answers { q.is_correct.map(|v| v == 1) } else { None },
                 "awarded_score": if show_score && show_answers { q.awarded_score } else { None },
             })

@@ -8,8 +8,8 @@ interface AttemptQuestion {
   question_type: string
   content: string
   score: string
-  options: Array<{ id: number; content: string; sort_order: number }>
-  student_answer: number | number[] | null
+  options: Array<{ public_id: string; content: string; sort_order: number }>
+  student_answer: string | Array<string | null> | null
   flagged_for_review: boolean
 }
 
@@ -65,21 +65,23 @@ onBeforeUnmount(() => {
   }
 })
 
-function isOptionSelected(question: AttemptQuestion, optionId: number): boolean {
+function isOptionSelected(question: AttemptQuestion, optionId: string): boolean {
   if (Array.isArray(question.student_answer)) {
     return question.student_answer.includes(optionId)
   }
   return question.student_answer === optionId
 }
 
-async function selectOption(question: AttemptQuestion, optionId: number) {
+async function selectOption(question: AttemptQuestion, optionId: string) {
   if (!attempt.value || submittedResult.value) return
   const isMulti =
     question.question_type.toUpperCase() === 'MULTIPLE_CHOICE' ||
     question.question_type.toUpperCase() === 'MULTI_SELECT'
-  let nextAnswer: number | number[]
+  let nextAnswer: string | string[]
   if (isMulti) {
-    const prev = Array.isArray(question.student_answer) ? [...question.student_answer] : []
+    const prev = Array.isArray(question.student_answer)
+      ? question.student_answer.filter((value): value is string => typeof value === 'string')
+      : []
     const idx = prev.indexOf(optionId)
     if (idx >= 0) {
       prev.splice(idx, 1)
@@ -186,15 +188,15 @@ async function submitExam() {
           <div class="mt-5 space-y-3">
             <button
               v-for="opt in currentQuestion.options"
-              :key="opt.id"
+              :key="opt.public_id"
               type="button"
               class="flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm transition"
               :class="
-                isOptionSelected(currentQuestion, opt.id)
+                isOptionSelected(currentQuestion, opt.public_id)
                   ? 'border-blue-600 bg-blue-50 font-semibold text-blue-900'
                   : 'border-slate-200 hover:border-slate-300'
               "
-              @click="selectOption(currentQuestion, opt.id)"
+              @click="selectOption(currentQuestion, opt.public_id)"
             >
               <span>{{ opt.content }}</span>
             </button>

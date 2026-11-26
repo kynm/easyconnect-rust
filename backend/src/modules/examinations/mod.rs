@@ -10,6 +10,7 @@ use chrono::{Duration, Timelike, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -78,9 +79,11 @@ pub async fn list_quizzes(
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SanitizedOptionDto {
-    pub id: u64,
+    pub public_id: String,
     pub content: String,
-    pub sort_order: u32,
+    pub sort_order: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_correct: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -89,7 +92,7 @@ pub struct AttemptQuestionDto {
     pub question_type: String,
     pub content: String,
     pub score: Decimal,
-    pub options: Vec<Value>,
+    pub options: Vec<SanitizedOptionDto>,
     pub student_answer: Option<Value>,
     pub flagged_for_review: bool,
     pub media: Option<Value>,
@@ -107,21 +110,114 @@ pub struct AttemptPayloadDto {
     pub questions: Vec<AttemptQuestionDto>,
 }
 
-/// Strip `is_correct` from options snapshot while attempt is IN_PROGRESS (EC-QUIZ-003).
-pub fn sanitize_options_for_student(raw: Option<Value>) -> Vec<Value> {
-    let Some(Value::Array(items)) = raw else {
+struct SnapshotOption<'a> {
+    id: u64,
+    public_id: String,
+    value: &'a Value,
+}
+
+fn snapshot_options<'a>(
+    snapshot: Option<&'a Value>,
+    attempt_public_id: &str,
+    display_order: u32,
+) -> Vec<SnapshotOption<'a>> {
+    let Some(items) = snapshot.and_then(Value::as_array) else {
         return Vec::new();
     };
+    let mut prefix = Sha256::new();
+    prefix.update(b"easyconnect:attempt-option:v1");
+    prefix.update(attempt_public_id.to_ascii_uppercase());
+    prefix.update(display_order.to_be_bytes());
     items
-        .into_iter()
-        .map(|item| match item {
-            Value::Object(mut map) => {
-                map.remove("is_correct");
-                Value::Object(map)
-            }
-            other => other,
+        .iter()
+        .enumerate()
+        .filter_map(|(index, value)| {
+            let id = value.get("id")?.as_u64()?;
+            // The immutable order supplies a stable public identifier even for historical snapshots.
+            let mut hash = prefix.clone();
+            hash.update((index as u64).to_be_bytes());
+            let mut bytes = [0; 16];
+            bytes.copy_from_slice(&hash.finalize()[..16]);
+            let public_id = ulid::Ulid::from(u128::from_be_bytes(bytes)).to_string();
+            Some(SnapshotOption {
+                id,
+                public_id,
+                value,
+            })
         })
         .collect()
+}
+
+fn present_options(options: &[SnapshotOption<'_>], show_answers: bool) -> Vec<SanitizedOptionDto> {
+    options
+        .iter()
+        .map(|option| SanitizedOptionDto {
+            public_id: option.public_id.clone(),
+            content: option.value["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            sort_order: option.value["sort_order"].as_u64().unwrap_or_default(),
+            is_correct: show_answers.then(|| {
+                let flag = &option.value["is_correct"];
+                flag.as_bool()
+                    .or_else(|| flag.as_i64().map(|n| n != 0))
+                    .unwrap_or(false)
+            }),
+        })
+        .collect()
+}
+
+fn is_choice_question(question_type: &str) -> bool {
+    matches!(
+        question_type.to_ascii_uppercase().as_str(),
+        "SINGLE_CHOICE" | "TRUE_FALSE" | "MCQ" | "MULTIPLE_CHOICE" | "MULTI_SELECT"
+    )
+}
+
+fn map_selection<E>(
+    selection: &Value,
+    mut map: impl FnMut(&Value) -> Result<Value, E>,
+) -> Result<Value, E> {
+    match selection {
+        Value::Array(values) => values
+            .iter()
+            .map(&mut map)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        Value::Null => Ok(Value::Null),
+        value => map(value),
+    }
+}
+
+fn present_answer(answer: Value, question_type: &str, options: &[SnapshotOption<'_>]) -> Value {
+    if !is_choice_question(question_type) {
+        return answer;
+    }
+    let selection = answer
+        .get(choice_answer_key(question_type))
+        .unwrap_or(&answer);
+    map_selection(selection, |value| {
+        let id = value.as_u64().or_else(|| value.as_str()?.parse().ok());
+        Ok::<_, std::convert::Infallible>(
+            options
+                .iter()
+                .find(|option| Some(option.id) == id)
+                .map(|option| json!(option.public_id))
+                .unwrap_or(Value::Null),
+        )
+    })
+    .unwrap_or(Value::Null)
+}
+
+fn choice_answer_key(question_type: &str) -> &'static str {
+    if question_type.eq_ignore_ascii_case("MULTIPLE_CHOICE")
+        || question_type.eq_ignore_ascii_case("MULTI_SELECT")
+    {
+        "option_ids"
+    } else {
+        "option_id"
+    }
 }
 
 /// Pure domain auto-grading function matching PHP `AutoGradeService` semantics (Golden Master verified).
@@ -296,15 +392,25 @@ pub async fn start_attempt(
         let now = Utc::now();
         let questions = existing_qs
             .into_iter()
-            .map(|q| AttemptQuestionDto {
-                display_order: q.display_order,
-                question_type: q.question_type,
-                content: q.content,
-                score: q.score,
-                options: sanitize_options_for_student(q.options_snapshot.map(|j| j.0)),
-                student_answer: q.student_answer.map(|j| j.0),
-                flagged_for_review: q.flagged_for_review != 0,
-                media: q.media.map(|j| j.0),
+            .map(|q| {
+                let options = snapshot_options(
+                    q.options_snapshot.as_ref().map(|j| &j.0),
+                    &active.public_id,
+                    q.display_order,
+                );
+                let student_answer = q
+                    .student_answer
+                    .map(|j| present_answer(j.0, &q.question_type, &options));
+                AttemptQuestionDto {
+                    display_order: q.display_order,
+                    question_type: q.question_type,
+                    content: q.content,
+                    score: q.score,
+                    options: present_options(&options, false),
+                    student_answer,
+                    flagged_for_review: q.flagged_for_review != 0,
+                    media: q.media.map(|j| j.0),
+                }
             })
             .collect();
 
@@ -454,7 +560,10 @@ pub async fn start_attempt(
             question_type: q.q_type,
             content: q.content,
             score: q.score,
-            options: sanitize_options_for_student(Some(opts_json)),
+            options: present_options(
+                &snapshot_options(Some(&opts_json), &attempt_pub, display_order),
+                false,
+            ),
             student_answer: None,
             flagged_for_review: false,
             media: q.media.map(|m| m.0),
@@ -553,24 +662,60 @@ pub async fn save_answer(
         ));
     }
 
-    let affected = sqlx::query(
+    let (question_type, snapshot): (String, Option<sqlx::types::Json<Value>>) = sqlx::query_as(
+        "SELECT question_type, options_snapshot FROM attempt_questions
+         WHERE quiz_attempt_id = ? AND display_order = ? FOR UPDATE",
+    )
+    .bind(attempt.id)
+    .bind(payload.display_order)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound("Câu hỏi không tồn tại trong lượt làm bài này.".to_string())
+    })?;
+
+    let answer = if is_choice_question(&question_type) {
+        let options = snapshot_options(
+            snapshot.as_ref().map(|j| &j.0),
+            &attempt_public_id,
+            payload.display_order,
+        );
+        let resolve_option = |value: &Value| {
+            options
+                .iter()
+                .find(|option| {
+                    Some(option.public_id.as_str()) == value.as_str()
+                        || Some(option.id) == value.as_u64()
+                })
+                .map(|option| json!(option.id))
+                .ok_or_else(|| {
+                    AppError::Validation("Lựa chọn không thuộc câu hỏi này.".to_string())
+                })
+        };
+        if let Value::Object(fields) = &payload.student_answer {
+            let key = choice_answer_key(&question_type);
+            let selection = fields
+                .get(key)
+                .ok_or_else(|| AppError::Validation("Lựa chọn không hợp lệ.".to_string()))?;
+            json!({ (key): map_selection(selection, resolve_option)? })
+        } else {
+            map_selection(&payload.student_answer, resolve_option)?
+        }
+    } else {
+        payload.student_answer
+    };
+
+    sqlx::query(
         "UPDATE attempt_questions
          SET student_answer = ?, flagged_for_review = COALESCE(?, flagged_for_review), updated_at = NOW()
          WHERE quiz_attempt_id = ? AND display_order = ?",
     )
-    .bind(sqlx::types::Json(&payload.student_answer))
+    .bind(sqlx::types::Json(&answer))
     .bind(payload.flagged_for_review.map(i8::from))
     .bind(attempt.id)
     .bind(payload.display_order)
     .execute(&mut *tx)
-    .await?
-    .rows_affected();
-
-    if affected == 0 {
-        return Err(AppError::NotFound(
-            "Câu hỏi không tồn tại trong lượt làm bài này.".to_string(),
-        ));
-    }
+    .await?;
 
     tx.commit().await?;
 
@@ -1076,12 +1221,27 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_strips_is_correct() {
-        let cleaned = sanitize_options_for_student(Some(sample_opts()));
+    fn public_options_preserve_old_answers_and_hide_grading_fields() {
+        let snapshot = sample_opts();
+        let options = snapshot_options(Some(&snapshot), "01JQAAAAAAAAAAAAAAAAAAAAAA", 1);
+        let cleaned = present_options(&options, false);
         assert_eq!(cleaned.len(), 3);
-        for opt in cleaned {
-            assert!(opt.get("is_correct").is_none());
-        }
+        assert!(cleaned.iter().all(|option| option.is_correct.is_none()));
+        assert_ne!(options[0].public_id, options[1].public_id);
+        let different_question = snapshot_options(Some(&snapshot), "01JQAAAAAAAAAAAAAAAAAAAAAA", 2);
+        assert_ne!(options[0].public_id, different_question[0].public_id);
+        assert_eq!(
+            present_answer(json!({"option_id": 11}), "SINGLE_CHOICE", &options),
+            json!(options[1].public_id)
+        );
+        assert_eq!(
+            present_answer(json!(["10", "11"]), "MULTIPLE_CHOICE", &options),
+            json!([options[0].public_id, options[1].public_id])
+        );
+        assert_eq!(
+            present_answer(json!(789), "SINGLE_CHOICE", &options),
+            Value::Null
+        );
     }
 
     #[test]
