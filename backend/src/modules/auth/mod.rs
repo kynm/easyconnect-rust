@@ -1,0 +1,833 @@
+use crate::app::AppState;
+use crate::error::{AppError, AppResult};
+use crate::security::audit::record_audit;
+use crate::security::password::{hash_password, needs_rehash, verify_password};
+use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::header::{AUTHORIZATION, USER_AGENT};
+use axum::http::request::Parts;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use chrono::{Duration, Utc};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::FromRow;
+use utoipa::ToSchema;
+use validator::Validate;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/auth/login", post(login))
+        .route("/api/v1/auth/register", post(register))
+        .route("/api/v1/auth/logout", post(logout))
+        .route("/api/v1/auth/session", get(session_info))
+        .route("/api/v1/me", get(me))
+        .route("/api/v1/workspaces", get(list_workspaces))
+        .route(
+            "/api/v1/workspaces/{public_id}/switch",
+            post(switch_workspace),
+        )
+        .route("/api/v1/workspaces/{public_id}/role", post(switch_role))
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthContext {
+    pub user_id: u64,
+    pub public_id: String,
+    pub name: String,
+    pub username: Option<String>,
+    pub email: Option<String>,
+    pub default_role: Option<String>,
+    pub session_id: Option<String>,
+    pub active_workspace_id: Option<u64>,
+    pub active_workspace_public_id: Option<String>,
+    pub active_workspace_role: Option<String>,
+}
+
+impl AuthContext {
+    pub fn require_role(&self, expected: &str) -> AppResult<()> {
+        let current = self
+            .active_workspace_role
+            .as_deref()
+            .or(self.default_role.as_deref())
+            .unwrap_or("");
+        if !current.eq_ignore_ascii_case(expected) {
+            return Err(AppError::Forbidden(format!(
+                "Yêu cầu vai trò {expected} trong không gian làm việc hiện tại."
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn is_admin(&self) -> bool {
+        matches!(
+            self.default_role.as_deref(),
+            Some("SUPER_ADMIN" | "ADMIN" | "FINANCE_ADMIN" | "SUPPORT_ADMIN" | "VIEWER")
+        )
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct UserRow {
+    id: u64,
+    public_id: String,
+    name: String,
+    username: Option<String>,
+    email: Option<String>,
+    password: Option<String>,
+    default_role: Option<String>,
+    status: String,
+}
+
+#[derive(Debug, FromRow)]
+struct SessionRow {
+    id: String,
+    user_id: Option<u64>,
+    active_workspace_public_id: Option<String>,
+    active_workspace_role: Option<String>,
+    expires_at: chrono::NaiveDateTime,
+}
+
+impl FromRequestParts<AppState> for AuthContext {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        // 1. Check host-only server-side session cookie first
+        let jar = CookieJar::from_headers(&parts.headers);
+        if let Some(cookie) = jar.get(&state.config.session_cookie_name) {
+            let sid = cookie.value();
+            if sid.len() == 64
+                && let Some(sess) = sqlx::query_as::<_, SessionRow>(
+                    "SELECT id, user_id, active_workspace_public_id, active_workspace_role, expires_at
+                     FROM ec_sessions WHERE id = ? AND expires_at > UTC_TIMESTAMP() LIMIT 1",
+                )
+                .bind(sid)
+                .fetch_optional(&state.db)
+                .await?
+                && let Some(uid) = sess.user_id
+            {
+                let _ = sess.expires_at;
+                return build_auth_context(
+                    state,
+                    uid,
+                    Some(sess.id),
+                    sess.active_workspace_public_id,
+                    sess.active_workspace_role,
+                )
+                .await;
+            }
+        }
+
+        // 2. Fallback to Sanctum-compatible Bearer token (`{id}|{plain}` -> SHA-256 in personal_access_tokens)
+        if let Some(auth_hdr) = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            && let Some(raw_token) = auth_hdr.strip_prefix("Bearer ").map(str::trim)
+        {
+            let plain = raw_token
+                .split_once('|')
+                .map(|(_, t)| t)
+                .unwrap_or(raw_token);
+            let hashed = hex::encode(Sha256::digest(plain.as_bytes()));
+
+            #[derive(FromRow)]
+            struct PatRow {
+                tokenable_id: u64,
+                active_workspace: Option<String>,
+                active_workspace_role: Option<String>,
+            }
+
+            if let Some(pat) = sqlx::query_as::<_, PatRow>(
+                "SELECT tokenable_id, active_workspace, active_workspace_role
+                 FROM personal_access_tokens
+                 WHERE token = ? AND (expires_at IS NULL OR expires_at > NOW()) LIMIT 1",
+            )
+            .bind(&hashed)
+            .fetch_optional(&state.db)
+            .await?
+            {
+                return build_auth_context(
+                    state,
+                    pat.tokenable_id,
+                    None,
+                    pat.active_workspace,
+                    pat.active_workspace_role,
+                )
+                .await;
+            }
+        }
+
+        Err(AppError::Unauthenticated)
+    }
+}
+
+async fn build_auth_context(
+    state: &AppState,
+    user_id: u64,
+    session_id: Option<String>,
+    active_ws_pub: Option<String>,
+    active_ws_role: Option<String>,
+) -> AppResult<AuthContext> {
+    let user = sqlx::query_as::<_, UserRow>(
+        "SELECT id, public_id, name, username, email, password, default_role, status
+         FROM users WHERE id = ? LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::Unauthenticated)?;
+
+    if !user.status.eq_ignore_ascii_case("ACTIVE") {
+        return Err(AppError::Forbidden(
+            "Tài khoản của bạn đã bị tạm khóa.".to_string(),
+        ));
+    }
+
+    // Resolve active workspace strictly from DB membership (EC-WORKSPACE-001: session never grants authority)
+    #[derive(FromRow)]
+    struct WsResolveRow {
+        workspace_id: u64,
+        workspace_public_id: String,
+        role: String,
+    }
+
+    let resolved: Option<WsResolveRow> = if let Some(ref ws_pub) = active_ws_pub {
+        sqlx::query_as::<_, WsResolveRow>(
+            "SELECT w.id AS workspace_id, w.public_id AS workspace_public_id, wmr.role
+             FROM workspaces w
+             JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = ? AND wm.status = 'ACTIVE'
+             JOIN workspace_member_roles wmr ON wmr.workspace_member_id = wm.id AND wmr.status = 'ACTIVE'
+             WHERE w.public_id = ? AND w.status = 'ACTIVE'
+             ORDER BY (LOWER(wmr.role) = LOWER(COALESCE(?, ''))) DESC, wmr.id ASC
+             LIMIT 1",
+        )
+        .bind(user.id)
+        .bind(ws_pub)
+        .bind(active_ws_role.as_deref())
+        .fetch_optional(&state.db)
+        .await?
+    } else {
+        sqlx::query_as::<_, WsResolveRow>(
+            "SELECT w.id AS workspace_id, w.public_id AS workspace_public_id, wmr.role
+             FROM workspaces w
+             JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = ? AND wm.status = 'ACTIVE'
+             JOIN workspace_member_roles wmr ON wmr.workspace_member_id = wm.id AND wmr.status = 'ACTIVE'
+             WHERE w.status = 'ACTIVE'
+             ORDER BY (LOWER(wmr.role) = LOWER(COALESCE(?, ''))) DESC, w.id ASC
+             LIMIT 1",
+        )
+        .bind(user.id)
+        .bind(user.default_role.as_deref())
+        .fetch_optional(&state.db)
+        .await?
+    };
+
+    let (active_workspace_id, active_workspace_public_id, active_workspace_role) = match resolved {
+        Some(r) => (
+            Some(r.workspace_id),
+            Some(r.workspace_public_id),
+            Some(r.role.to_ascii_lowercase()),
+        ),
+        None => (
+            None,
+            None,
+            user.default_role.as_deref().map(str::to_ascii_lowercase),
+        ),
+    };
+
+    Ok(AuthContext {
+        user_id: user.id,
+        public_id: user.public_id,
+        name: user.name,
+        username: user.username,
+        email: user.email,
+        default_role: user.default_role,
+        session_id,
+        active_workspace_id,
+        active_workspace_public_id,
+        active_workspace_role,
+    })
+}
+
+#[derive(Debug, Deserialize, Validate, ToSchema)]
+pub struct LoginRequest {
+    #[validate(length(min = 3, max = 191))]
+    pub identifier: String,
+    #[validate(length(min = 1, max = 128))]
+    pub password: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AuthUserDto {
+    pub public_id: String,
+    pub name: String,
+    pub username: Option<String>,
+    pub email: Option<String>,
+    pub default_role: Option<String>,
+    pub active_workspace_public_id: Option<String>,
+    pub active_workspace_role: Option<String>,
+    pub is_admin: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LoginResponse {
+    pub user: AuthUserDto,
+    pub csrf_token: String,
+}
+
+fn generate_hex_32() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+fn build_session_cookie(state: &AppState, sid: String) -> Cookie<'static> {
+    let mut cookie = Cookie::new(state.config.session_cookie_name.clone(), sid);
+    cookie.set_http_only(true);
+    cookie.set_secure(state.config.session_cookie_secure);
+    cookie.set_same_site(SameSite::Lax);
+    cookie.set_path("/");
+    // Host-only cookie (Domain intentionally omitted — fixes SEC-GAP-02 shared .easycheck.io.vn cookie)
+    cookie.set_max_age(time::Duration::minutes(
+        state.config.session_lifetime_minutes,
+    ));
+    cookie
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/login",
+    request_body = LoginRequest,
+    responses((status = 200, body = ApiResponse<LoginResponse>))
+)]
+pub async fn login(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: axum::http::HeaderMap,
+    Json(payload): Json<LoginRequest>,
+) -> AppResult<(CookieJar, Json<ApiResponse<LoginResponse>>)> {
+    payload
+        .validate()
+        .map_err(|e| AppError::Validation(e.to_string()))?;
+
+    let ident = payload.identifier.trim().to_ascii_lowercase();
+    let user = sqlx::query_as::<_, UserRow>(
+        "SELECT id, public_id, name, username, email, password, default_role, status
+         FROM users
+         WHERE LOWER(username) = ? OR (email IS NOT NULL AND LOWER(email) = ?)
+         LIMIT 1",
+    )
+    .bind(&ident)
+    .bind(&ident)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some(user) = user else {
+        return Err(AppError::Validation(
+            "Tên đăng nhập/Email hoặc mật khẩu không đúng.".to_string(),
+        ));
+    };
+
+    if !user.status.eq_ignore_ascii_case("ACTIVE") {
+        return Err(AppError::Forbidden(
+            "Tài khoản đã bị vô hiệu hóa.".to_string(),
+        ));
+    }
+
+    let stored_hash = user.password.as_deref().ok_or_else(|| {
+        AppError::Validation(
+            "Tài khoản này chưa thiết lập mật khẩu. Vui lòng đăng nhập bằng Google.".to_string(),
+        )
+    })?;
+
+    // Verify password on blocking threadpool (CPU-intensive Bcrypt/Argon2id)
+    let plain = payload.password.clone();
+    let hash_owned = stored_hash.to_string();
+    let valid = tokio::task::spawn_blocking(move || verify_password(&plain, &hash_owned))
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?;
+
+    if !valid {
+        return Err(AppError::Validation(
+            "Tên đăng nhập/Email hoặc mật khẩu không đúng.".to_string(),
+        ));
+    }
+
+    // Transparently upgrade legacy PHP Bcrypt `$2y$` to Argon2id
+    if needs_rehash(stored_hash) {
+        let plain_rehash = payload.password;
+        if let Ok(Ok(new_hash)) =
+            tokio::task::spawn_blocking(move || hash_password(&plain_rehash)).await
+        {
+            let _ = sqlx::query("UPDATE users SET password = ?, updated_at = NOW() WHERE id = ?")
+                .bind(&new_hash)
+                .bind(user.id)
+                .execute(&state.db)
+                .await;
+        }
+    }
+
+    let _ = sqlx::query("UPDATE users SET last_login_at = NOW() WHERE id = ?")
+        .bind(user.id)
+        .execute(&state.db)
+        .await;
+
+    // Always issue a fresh rotated session ID (prevents session fixation)
+    let sid = generate_hex_32();
+    let csrf_token = generate_hex_32();
+    let now = Utc::now().naive_utc();
+    let expires_at = now + Duration::minutes(state.config.session_lifetime_minutes);
+    let ua = headers
+        .get(USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.chars().take(500).collect::<String>());
+
+    let auth_ctx = build_auth_context(&state, user.id, Some(sid.clone()), None, None).await?;
+
+    sqlx::query(
+        "INSERT INTO ec_sessions (id, user_id, active_workspace_public_id, active_workspace_role, csrf_token, user_agent, expires_at, last_activity_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&sid)
+    .bind(user.id)
+    .bind(&auth_ctx.active_workspace_public_id)
+    .bind(&auth_ctx.active_workspace_role)
+    .bind(&csrf_token)
+    .bind(ua.as_deref())
+    .bind(expires_at)
+    .bind(now)
+    .bind(now)
+    .execute(&state.db)
+    .await?;
+
+    record_audit(
+        &state.db,
+        Some(user.id),
+        "USER_LOGIN_RUST",
+        Some("User"),
+        Some(user.id),
+        json!({ "method": "password", "workspace_role": auth_ctx.active_workspace_role }),
+        None,
+        ua.as_deref(),
+    )
+    .await;
+
+    let cookie = build_session_cookie(&state, sid);
+    let dto = to_user_dto(&auth_ctx);
+    Ok((
+        jar.add(cookie),
+        Json(ApiResponse::ok(LoginResponse {
+            user: dto,
+            csrf_token,
+        })),
+    ))
+}
+
+#[derive(Debug, Deserialize, Validate, ToSchema)]
+pub struct RegisterRequest {
+    #[validate(length(min = 2, max = 120))]
+    pub name: String,
+    #[validate(length(min = 4, max = 30))]
+    pub username: String,
+    pub email: Option<String>,
+    #[validate(length(min = 8, max = 128))]
+    pub password: String,
+    /// "TEACHER" or "STUDENT"
+    pub role: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RegisterResponse {
+    pub user: AuthUserDto,
+    pub csrf_token: String,
+    /// One-time 192-bit offline recovery code (shown once, stored hashed only)
+    pub recovery_code: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/register",
+    request_body = RegisterRequest,
+    responses((status = 200, body = ApiResponse<RegisterResponse>))
+)]
+pub async fn register(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Json(payload): Json<RegisterRequest>,
+) -> AppResult<(CookieJar, Json<ApiResponse<RegisterResponse>>)> {
+    payload
+        .validate()
+        .map_err(|e| AppError::Validation(e.to_string()))?;
+
+    let role_upper = payload.role.trim().to_ascii_uppercase();
+    if role_upper != "TEACHER" && role_upper != "STUDENT" {
+        return Err(AppError::Validation(
+            "Vai trò hợp lệ chỉ là TEACHER hoặc STUDENT.".to_string(),
+        ));
+    }
+
+    let username = payload.username.trim().to_ascii_lowercase();
+    if !username
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
+    {
+        return Err(AppError::Validation(
+            "Tên đăng nhập chỉ được chứa chữ thường, số, dấu chấm hoặc gạch dưới.".to_string(),
+        ));
+    }
+
+    let email = payload
+        .email
+        .as_deref()
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty());
+
+    let plain_pw = payload.password.clone();
+    let password_hash = tokio::task::spawn_blocking(move || hash_password(&plain_pw))
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?
+        .map_err(AppError::Internal)?;
+
+    // Generate 192-bit single-use offline recovery code (EC-AUTH-004)
+    let mut rec_bytes = [0u8; 24];
+    rand::rngs::OsRng.fill_bytes(&mut rec_bytes);
+    let recovery_code = hex::encode(rec_bytes).to_ascii_uppercase();
+    let recovery_code_hash = hex::encode(Sha256::digest(recovery_code.as_bytes()));
+
+    let mut tx = state.db.begin().await?;
+
+    let exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users WHERE LOWER(username) = ? OR (? IS NOT NULL AND LOWER(email) = ?)",
+    )
+    .bind(&username)
+    .bind(email.as_deref())
+    .bind(email.as_deref())
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if exists > 0 {
+        return Err(AppError::Conflict(
+            "Tên đăng nhập hoặc email đã được sử dụng.".to_string(),
+        ));
+    }
+
+    let user_pub = new_public_id();
+    let user_res = sqlx::query(
+        "INSERT INTO users (public_id, name, username, email, password, default_role, status, onboarding_completed_at, recovery_code_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', NOW(), ?, NOW(), NOW())",
+    )
+    .bind(&user_pub)
+    .bind(payload.name.trim())
+    .bind(&username)
+    .bind(email.as_deref())
+    .bind(&password_hash)
+    .bind(&role_upper)
+    .bind(&recovery_code_hash)
+    .execute(&mut *tx)
+    .await?;
+    let user_id = user_res.last_insert_id();
+
+    // Provision personal workspace + membership + role
+    let ws_pub = new_public_id();
+    let ws_res = sqlx::query(
+        "INSERT INTO workspaces (public_id, name, status, legacy_owner_id, created_at, updated_at)
+         VALUES (?, ?, 'ACTIVE', ?, NOW(), NOW())",
+    )
+    .bind(&ws_pub)
+    .bind(format!("Không gian của {}", payload.name.trim()))
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+    let ws_id = ws_res.last_insert_id();
+
+    let wm_pub = new_public_id();
+    let wm_res = sqlx::query(
+        "INSERT INTO workspace_members (public_id, user_id, workspace_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'ACTIVE', NOW(), NOW())",
+    )
+    .bind(&wm_pub)
+    .bind(user_id)
+    .bind(ws_id)
+    .execute(&mut *tx)
+    .await?;
+    let wm_id = wm_res.last_insert_id();
+
+    let wmr_pub = new_public_id();
+    sqlx::query(
+        "INSERT INTO workspace_member_roles (public_id, workspace_member_id, role, profile_user_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'ACTIVE', NOW(), NOW())",
+    )
+    .bind(&wmr_pub)
+    .bind(wm_id)
+    .bind(&role_upper)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    // EC-AUTH-003: Automatically activate default FREE package for new TEACHER accounts
+    if role_upper == "TEACHER" {
+        if let Some(free_pkg_id) = sqlx::query_scalar::<_, u64>(
+            "SELECT id FROM easyconnect_packages WHERE UPPER(code) = 'FREE' LIMIT 1",
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            sqlx::query(
+                "INSERT INTO easyconnect_subscriptions (user_id, package_id, status, starts_at, expires_at, created_at, updated_at)
+                 VALUES (?, ?, 'ACTIVE', NOW(), NULL, NOW(), NOW())",
+            )
+            .bind(user_id)
+            .bind(free_pkg_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "INSERT INTO teacher_usages (user_id, active_classes_count, total_classes_count, storage_used_bytes, created_at, updated_at)
+             VALUES (?, 0, 0, 0, NOW(), NOW())",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let sid = generate_hex_32();
+    let csrf_token = generate_hex_32();
+    let now = Utc::now().naive_utc();
+    let expires_at = now + Duration::minutes(state.config.session_lifetime_minutes);
+
+    sqlx::query(
+        "INSERT INTO ec_sessions (id, user_id, active_workspace_public_id, active_workspace_role, csrf_token, expires_at, last_activity_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&sid)
+    .bind(user_id)
+    .bind(&ws_pub)
+    .bind(role_upper.to_ascii_lowercase())
+    .bind(&csrf_token)
+    .bind(expires_at)
+    .bind(now)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    record_audit(
+        &state.db,
+        Some(user_id),
+        "USER_REGISTER_RUST",
+        Some("User"),
+        Some(user_id),
+        json!({ "role": role_upper }),
+        None,
+        None,
+    )
+    .await;
+
+    let auth_ctx = AuthContext {
+        user_id,
+        public_id: user_pub,
+        name: payload.name.trim().to_string(),
+        username: Some(username),
+        email,
+        default_role: Some(role_upper.clone()),
+        session_id: Some(sid.clone()),
+        active_workspace_id: Some(ws_id),
+        active_workspace_public_id: Some(ws_pub),
+        active_workspace_role: Some(role_upper.to_ascii_lowercase()),
+    };
+
+    let cookie = build_session_cookie(&state, sid);
+    Ok((
+        jar.add(cookie),
+        Json(ApiResponse::ok(RegisterResponse {
+            user: to_user_dto(&auth_ctx),
+            csrf_token,
+            recovery_code,
+        })),
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/logout", responses((status = 200)))]
+pub async fn logout(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    auth: AuthContext,
+) -> AppResult<(CookieJar, Json<ApiResponse<serde_json::Value>>)> {
+    if let Some(sid) = auth.session_id {
+        sqlx::query("DELETE FROM ec_sessions WHERE id = ?")
+            .bind(sid)
+            .execute(&state.db)
+            .await?;
+    }
+    let mut removal = Cookie::from(state.config.session_cookie_name.clone());
+    removal.set_path("/");
+    Ok((
+        jar.remove(removal),
+        Json(ApiResponse::ok(json!({ "logged_out": true }))),
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/auth/session", responses((status = 200, body = ApiResponse<AuthUserDto>)))]
+pub async fn session_info(auth: AuthContext) -> Json<ApiResponse<AuthUserDto>> {
+    Json(ApiResponse::ok(to_user_dto(&auth)))
+}
+
+#[utoipa::path(get, path = "/api/v1/me", responses((status = 200, body = ApiResponse<AuthUserDto>)))]
+pub async fn me(auth: AuthContext) -> Json<ApiResponse<AuthUserDto>> {
+    Json(ApiResponse::ok(to_user_dto(&auth)))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct WorkspaceDto {
+    pub public_id: String,
+    pub name: String,
+    pub role: String,
+}
+
+#[utoipa::path(get, path = "/api/v1/workspaces", responses((status = 200, body = ApiResponse<Vec<WorkspaceDto>>)))]
+pub async fn list_workspaces(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> AppResult<Json<ApiResponse<Vec<WorkspaceDto>>>> {
+    let rows = sqlx::query_as::<_, WorkspaceDto>(
+        "SELECT w.public_id, w.name, LOWER(wmr.role) AS role
+         FROM workspaces w
+         JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = ? AND wm.status = 'ACTIVE'
+         JOIN workspace_member_roles wmr ON wmr.workspace_member_id = wm.id AND wmr.status = 'ACTIVE'
+         WHERE w.status = 'ACTIVE'
+         ORDER BY w.id ASC, wmr.id ASC",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(rows)))
+}
+
+pub async fn switch_workspace(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<AuthUserDto>>> {
+    if !is_valid_public_id(&public_id) {
+        return Err(AppError::Validation("public_id không hợp lệ.".to_string()));
+    }
+
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT LOWER(wmr.role)
+         FROM workspaces w
+         JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = ? AND wm.status = 'ACTIVE'
+         JOIN workspace_member_roles wmr ON wmr.workspace_member_id = wm.id AND wmr.status = 'ACTIVE'
+         WHERE w.public_id = ? AND w.status = 'ACTIVE'
+         LIMIT 1",
+    )
+    .bind(auth.user_id)
+    .bind(&public_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let role = role.ok_or_else(|| {
+        AppError::Forbidden("Bạn không có quyền truy cập không gian làm việc này.".to_string())
+    })?;
+
+    if let Some(ref sid) = auth.session_id {
+        sqlx::query(
+            "UPDATE ec_sessions SET active_workspace_public_id = ?, active_workspace_role = ?, last_activity_at = UTC_TIMESTAMP()
+             WHERE id = ?",
+        )
+        .bind(&public_id)
+        .bind(&role)
+        .bind(sid)
+        .execute(&state.db)
+        .await?;
+    }
+
+    let updated = build_auth_context(
+        &state,
+        auth.user_id,
+        auth.session_id,
+        Some(public_id),
+        Some(role),
+    )
+    .await?;
+    Ok(Json(ApiResponse::ok(to_user_dto(&updated))))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SwitchRoleRequest {
+    pub role: String,
+}
+
+pub async fn switch_role(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+    Json(payload): Json<SwitchRoleRequest>,
+) -> AppResult<Json<ApiResponse<AuthUserDto>>> {
+    if !is_valid_public_id(&public_id) {
+        return Err(AppError::Validation("public_id không hợp lệ.".to_string()));
+    }
+    let target_role = payload.role.trim().to_ascii_lowercase();
+    let granted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM workspaces w
+         JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = ? AND wm.status = 'ACTIVE'
+         JOIN workspace_member_roles wmr ON wmr.workspace_member_id = wm.id AND wmr.status = 'ACTIVE'
+         WHERE w.public_id = ? AND w.status = 'ACTIVE' AND LOWER(wmr.role) = ?",
+    )
+    .bind(auth.user_id)
+    .bind(&public_id)
+    .bind(&target_role)
+    .fetch_one(&state.db)
+    .await?;
+
+    if granted == 0 {
+        return Err(AppError::Forbidden(
+            "Bạn chưa được cấp vai trò này trong không gian làm việc.".to_string(),
+        ));
+    }
+
+    if let Some(ref sid) = auth.session_id {
+        sqlx::query(
+            "UPDATE ec_sessions SET active_workspace_public_id = ?, active_workspace_role = ?, last_activity_at = UTC_TIMESTAMP()
+             WHERE id = ?",
+        )
+        .bind(&public_id)
+        .bind(&target_role)
+        .bind(sid)
+        .execute(&state.db)
+        .await?;
+    }
+
+    let updated = build_auth_context(
+        &state,
+        auth.user_id,
+        auth.session_id,
+        Some(public_id),
+        Some(target_role),
+    )
+    .await?;
+    Ok(Json(ApiResponse::ok(to_user_dto(&updated))))
+}
+
+fn to_user_dto(auth: &AuthContext) -> AuthUserDto {
+    AuthUserDto {
+        public_id: auth.public_id.clone(),
+        name: auth.name.clone(),
+        username: auth.username.clone(),
+        email: auth.email.clone(),
+        default_role: auth.default_role.clone(),
+        active_workspace_public_id: auth.active_workspace_public_id.clone(),
+        active_workspace_role: auth.active_workspace_role.clone(),
+        is_admin: auth.is_admin(),
+    }
+}
