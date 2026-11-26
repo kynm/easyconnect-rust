@@ -96,7 +96,7 @@ pub async fn list_quiz_assignments(
              JOIN classes c ON c.id = qa.class_id
              JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE'
              LEFT JOIN quiz_student_overrides qso ON qso.quiz_assignment_id = qa.id AND qso.student_id = ?
-             WHERE qa.status = 'PUBLISHED' AND c.status = 'ACTIVE'
+             WHERE qa.status IN ('PUBLISHED', 'ACTIVE') AND c.status = 'ACTIVE'
                AND (? IS NULL OR c.public_id = ?)
              ORDER BY qa.created_at DESC LIMIT 200",
         )

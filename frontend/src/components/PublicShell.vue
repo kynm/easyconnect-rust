@@ -13,11 +13,13 @@ const mobileMenuOpen = ref(false)
           <span class="text-lg font-bold tracking-tight text-blue-600">EasyConnect</span>
         </router-link>
 
-        <nav class="hidden items-center gap-5 text-sm font-medium text-slate-700 lg:flex">
+        <nav aria-label="Điều hướng chính" class="hidden items-center gap-4 text-sm font-medium text-slate-700 lg:flex">
+          <router-link to="/" class="hover:text-blue-600">Trang chủ</router-link>
           <router-link to="/tinh-nang" class="hover:text-blue-600">Tính năng</router-link>
-          <router-link to="/gioi-thieu" class="hover:text-blue-600">Giới thiệu</router-link>
+          <router-link to="/hoc-sinh" class="hover:text-blue-600">Dành cho học sinh</router-link>
           <router-link to="/huong-dan" class="hover:text-blue-600">Hướng dẫn</router-link>
           <router-link to="/pricing" class="hover:text-blue-600">Bảng giá</router-link>
+          <router-link to="/gioi-thieu" class="hover:text-blue-600">Giới thiệu</router-link>
           <router-link to="/faq" class="hover:text-blue-600">Hỏi đáp</router-link>
         </nav>
 
@@ -37,7 +39,9 @@ const mobileMenuOpen = ref(false)
           <button
             type="button"
             class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 lg:hidden"
-            aria-label="Mở menu điều hướng"
+            :aria-label="mobileMenuOpen ? 'Đóng menu điều hướng' : 'Mở menu điều hướng'"
+            :aria-expanded="mobileMenuOpen"
+            aria-controls="public-mobile-navigation"
             @click="mobileMenuOpen = !mobileMenuOpen"
           >
             ☰
@@ -45,12 +49,15 @@ const mobileMenuOpen = ref(false)
         </div>
       </div>
 
-      <nav v-if="mobileMenuOpen" class="border-t border-slate-200 bg-white px-4 py-3 lg:hidden">
+      <nav v-show="mobileMenuOpen" id="public-mobile-navigation" aria-label="Điều hướng chính" class="border-t border-slate-200 bg-white px-4 py-3 lg:hidden">
         <div class="flex flex-col gap-1 text-sm font-medium">
+          <router-link to="/" class="rounded-lg px-3 py-2.5 hover:bg-slate-50" @click="mobileMenuOpen = false">Trang chủ</router-link>
           <router-link to="/tinh-nang" class="rounded-lg px-3 py-2.5 hover:bg-slate-50" @click="mobileMenuOpen = false">Tính năng</router-link>
-          <router-link to="/gioi-thieu" class="rounded-lg px-3 py-2.5 hover:bg-slate-50" @click="mobileMenuOpen = false">Giới thiệu</router-link>
+          <router-link to="/hoc-sinh" class="rounded-lg px-3 py-2.5 hover:bg-slate-50" @click="mobileMenuOpen = false">Dành cho học sinh</router-link>
           <router-link to="/huong-dan" class="rounded-lg px-3 py-2.5 hover:bg-slate-50" @click="mobileMenuOpen = false">Hướng dẫn</router-link>
+          <router-link to="/huong-dan-cai-dat" class="rounded-lg px-3 py-2.5 hover:bg-slate-50" @click="mobileMenuOpen = false">Cài EasyConnect lên điện thoại</router-link>
           <router-link to="/pricing" class="rounded-lg px-3 py-2.5 hover:bg-slate-50" @click="mobileMenuOpen = false">Bảng giá</router-link>
+          <router-link to="/gioi-thieu" class="rounded-lg px-3 py-2.5 hover:bg-slate-50" @click="mobileMenuOpen = false">Giới thiệu</router-link>
           <router-link to="/faq" class="rounded-lg px-3 py-2.5 hover:bg-slate-50" @click="mobileMenuOpen = false">Hỏi đáp</router-link>
           <router-link to="/register" class="rounded-lg px-3 py-2.5 font-semibold text-blue-600 hover:bg-blue-50" @click="mobileMenuOpen = false">Đăng ký tài khoản</router-link>
         </div>

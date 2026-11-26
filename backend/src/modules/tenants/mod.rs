@@ -79,7 +79,8 @@ pub async fn manifest(
     let body = json!({
         "name": app_name,
         "short_name": short_name,
-        "start_url": "/",
+        "id": "/",
+        "start_url": "/app",
         "display": "standalone",
         "background_color": "#ffffff",
         "theme_color": theme_color,

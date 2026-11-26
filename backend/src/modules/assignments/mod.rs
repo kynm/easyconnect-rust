@@ -75,16 +75,20 @@ pub async fn list_assignments(
         .fetch_all(&state.db)
         .await?
     } else {
-        // Student sees ONLY PUBLISHED assignments in ACTIVE classes matching assignment_scope (EC-ASSIGN-003)
+        // Return each assignment once, ordered by its latest publication visible to the student.
         sqlx::query_as::<_, AssignmentDto>(
-            "SELECT DISTINCT a.public_id, a.title, a.description, a.topic, a.max_score, a.submission_type, a.type
-             FROM assignment_publications ap
-             JOIN assignments a ON a.id = ap.assignment_id
-             JOIN class_members cm ON cm.class_id = ap.class_id AND cm.user_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE'
-             LEFT JOIN assignment_publication_students aps ON aps.assignment_publication_id = ap.id AND aps.student_id = ?
-             WHERE ap.status = 'PUBLISHED'
-               AND (ap.assignment_scope IS NULL OR ap.assignment_scope = 'all' OR aps.id IS NOT NULL)
-             ORDER BY ap.created_at DESC",
+            "SELECT a.public_id, a.title, a.description, a.topic, a.max_score, a.submission_type, a.type
+             FROM assignments a
+             JOIN (
+                 SELECT ap.assignment_id, MAX(ap.created_at) AS latest_publication
+                 FROM assignment_publications ap
+                 JOIN class_members cm ON cm.class_id = ap.class_id AND cm.user_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE'
+                 LEFT JOIN assignment_publication_students aps ON aps.assignment_publication_id = ap.id AND aps.student_id = ?
+                 WHERE ap.status = 'PUBLISHED'
+                   AND (ap.assignment_scope IS NULL OR ap.assignment_scope = 'all' OR aps.id IS NOT NULL)
+                 GROUP BY ap.assignment_id
+             ) visible ON visible.assignment_id = a.id
+             ORDER BY visible.latest_publication DESC, a.public_id DESC",
         )
         .bind(auth.user_id)
         .bind(auth.user_id)

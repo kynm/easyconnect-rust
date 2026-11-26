@@ -2,6 +2,8 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
 
+const backend = process.env.EASYCONNECT_DEV_BACKEND ?? 'http://127.0.0.1:8091'
+
 export default defineConfig({
   plugins: [
     vue(),
@@ -10,7 +12,7 @@ export default defineConfig({
       manifest: false, // Served dynamically by Rust /manifest.webmanifest (tenant-aware)
       workbox: {
         // Strict security rule: NEVER cache API, auth, private files, or exam endpoints
-        navigateFallbackDenylist: [/^\/api\//, /^\/auth\//, /^\/files\//, /^\/resources\//, /^\/metrics/],
+        navigateFallbackDenylist: [/^\/app(?:\?|$)/, /^\/api\//, /^\/auth\//, /^\/files\//, /^\/resources\//, /^\/metrics/],
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.pathname.startsWith('/assets/') || url.pathname.startsWith('/images/'),
@@ -27,9 +29,10 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:8091',
-      '/manifest.webmanifest': 'http://127.0.0.1:8091',
-      '/health': 'http://127.0.0.1:8091'
+      '^/app(?:\\?|$)': backend,
+      '/api': backend,
+      '/manifest.webmanifest': backend,
+      '/health': backend
     }
   }
 })

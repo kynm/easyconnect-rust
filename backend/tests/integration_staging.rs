@@ -12,17 +12,22 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 async fn setup_app() -> Option<axum::Router> {
+    setup_app_with_db().await.map(|(app, _)| app)
+}
+
+async fn setup_app_with_db() -> Option<(axum::Router, sqlx::MySqlPool)> {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let db_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "mysql://root:@127.0.0.1:3306/easyconnect_rust_staging".to_string());
     let config = Arc::new(AppConfig::for_testing(db_url));
     let db = database::create_pool(&config).await.ok()?;
     database::run_migrations(&db).await.ok()?;
-    Some(build_router(AppState {
+    let app = build_router(AppState {
         config,
-        db,
+        db: db.clone(),
         metrics: Arc::new(AppMetrics::default()),
-    }))
+    });
+    Some((app, db))
 }
 
 async fn read_json(resp: axum::response::Response) -> Value {
@@ -75,6 +80,21 @@ async fn health_metrics_and_easycheck_removed() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert!(res.headers().get("x-robots-tag").is_some());
+
+    let manifest = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/manifest.webmanifest")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(manifest.status(), StatusCode::OK);
+    let body = read_json(manifest).await;
+    assert_eq!(body["id"], "/");
+    assert_eq!(body["start_url"], "/app");
 
     // 3. EasyCheck legacy endpoints MUST return 404
     for removed in [
@@ -437,7 +457,7 @@ async fn login_rate_limit_and_open_join_policy_regression() {
 
 #[tokio::test]
 async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
-    let Some(app) = setup_app().await else {
+    let Some((app, db)) = setup_app_with_db().await else {
         eprintln!("SKIPPING MySQL integration test (staging DB unavailable)");
         return;
     };
@@ -650,6 +670,37 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
         .as_str()
         .unwrap()
         .to_string();
+
+    // The class listing must surface both new and migrated quiz assignments.
+    for (stored_status, visible) in [("PUBLISHED", true), ("CLOSED", false), ("ACTIVE", true)] {
+        sqlx::query("UPDATE quiz_assignments SET status = ? WHERE public_id = ?")
+            .bind(stored_status)
+            .bind(&assign_pub)
+            .execute(&db)
+            .await
+            .unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/v1/quiz-assignments?class_public_id={class_pub}"
+                    ))
+                    .header(header::COOKIE, &student_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = read_json(response).await;
+        let listed = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|assignment| assignment["public_id"] == assign_pub);
+        assert_eq!(listed, visible, "student list for {stored_status}");
+    }
 
     // EC-QUIZ-006: Cannot delete an assigned quiz
     let res = app
