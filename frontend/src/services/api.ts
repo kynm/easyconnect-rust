@@ -68,6 +68,11 @@ export async function apiRequest<T>(url: string, init: RequestInit = {}): Promis
   return (await apiResponse<T>(url, init)).data
 }
 
+export async function beginGoogleLogin() {
+  const { authorization_url } = await apiRequest<{ authorization_url: string }>('/api/v1/auth/google/url')
+  window.location.assign(authorization_url)
+}
+
 export async function apiUpload<T>(url: string, formData: FormData): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
