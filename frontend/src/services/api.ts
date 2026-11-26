@@ -1,0 +1,48 @@
+export interface ApiResponse<T> {
+  status: 'success' | 'error'
+  data: T
+  code?: string
+  message?: string
+}
+
+export interface AuthUser {
+  public_id: string
+  name: string
+  username: string | null
+  email: string | null
+  default_role: string | null
+  active_workspace_public_id: string | null
+  active_workspace_role: string | null
+  is_admin: boolean
+}
+
+export interface ClassItem {
+  public_id: string
+  name: string
+  subject: string | null
+  grade: string | null
+  school_year: string | null
+  description: string | null
+  class_code: string
+  join_policy: string
+  status: string
+  member_role: string
+}
+
+export async function apiRequest<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(init.headers || {})
+    },
+    ...init
+  })
+
+  const json = await res.json().catch(() => null)
+  if (!res.ok) {
+    throw new Error(json?.message || `HTTP ${res.status}`)
+  }
+  return (json as ApiResponse<T>).data
+}

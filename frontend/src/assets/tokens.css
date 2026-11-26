@@ -1,0 +1,21 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --ec-primary: #2563eb;
+  --ec-primary-hover: #1d4ed8;
+  --ec-primary-soft: #eff6ff;
+  --ec-surface: #ffffff;
+  --ec-bg: #f8fafc;
+  --ec-border: #e2e8f0;
+  --ec-text: #0f172a;
+  --ec-text-muted: #475569;
+  --ec-radius-card: 16px;
+  --ec-touch-min: 44px;
+}
+
+.ec-banner-gradient {
+  background: linear-gradient(115deg, #eff6ff 0%, #e0f2fe 42%, #ebf4ff 78%, #f0fdfa 100%);
+  border: 1px solid #bfdbfe;
+}

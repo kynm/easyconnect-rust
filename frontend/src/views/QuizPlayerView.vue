@@ -1,0 +1,193 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { apiRequest } from '../services/api'
+
+interface AttemptQuestion {
+  display_order: number
+  question_type: string
+  content: string
+  score: string
+  options: Array<{ id: number; content: string; sort_order: number }>
+  student_answer: number | number[] | null
+  flagged_for_review: boolean
+}
+
+interface AttemptPayload {
+  attempt_public_id: string
+  attempt_number: number
+  status: string
+  remaining_seconds: number
+  questions: AttemptQuestion[]
+}
+
+const route = useRoute()
+const assignmentPublicId = String(route.params.publicId || '')
+
+const attempt = ref<AttemptPayload | null>(null)
+const currentIndex = ref(0)
+const remainingSeconds = ref(0)
+const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const submittedResult = ref<{ status: string; final_score: string } | null>(null)
+const error = ref<string | null>(null)
+let timerHandle: number | null = null
+
+const currentQuestion = computed(() => attempt.value?.questions[currentIndex.value] ?? null)
+
+const formattedClock = computed(() => {
+  const s = Math.max(0, remainingSeconds.value)
+  const mins = Math.floor(s / 60)
+  const secs = s % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+})
+
+onMounted(async () => {
+  try {
+    const data = await apiRequest<AttemptPayload>(
+      `/api/v1/attempts/start/${encodeURIComponent(assignmentPublicId)}`,
+      { method: 'POST' }
+    )
+    attempt.value = data
+    remainingSeconds.value = data.remaining_seconds
+    timerHandle = window.setInterval(() => {
+      if (remainingSeconds.value > 0) {
+        remainingSeconds.value -= 1
+      }
+    }, 1000)
+  } catch (e: unknown) {
+    error.value = e instanceof Error ? e.message : 'Không thể khởi tạo lượt làm bài.'
+  }
+})
+
+onBeforeUnmount(() => {
+  if (timerHandle !== null) {
+    window.clearInterval(timerHandle)
+  }
+})
+
+async function selectSingleOption(question: AttemptQuestion, optionId: number) {
+  if (!attempt.value || submittedResult.value) return
+  question.student_answer = optionId
+  saveStatus.value = 'saving'
+  try {
+    const res = await apiRequest<{ saved: boolean; remaining_seconds: number }>(
+      `/api/v1/attempts/${attempt.value.attempt_public_id}/answers`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          display_order: question.display_order,
+          student_answer: optionId,
+          flagged_for_review: question.flagged_for_review
+        })
+      }
+    )
+    remainingSeconds.value = res.remaining_seconds
+    saveStatus.value = 'saved'
+  } catch {
+    saveStatus.value = 'error'
+  }
+}
+
+async function submitExam() {
+  if (!attempt.value || submittedResult.value) return
+  try {
+    const res = await apiRequest<{ status: string; final_score: string }>(
+      `/api/v1/attempts/${attempt.value.attempt_public_id}/submit`,
+      { method: 'POST' }
+    )
+    submittedResult.value = res
+    if (timerHandle !== null) {
+      window.clearInterval(timerHandle)
+    }
+  } catch (e: unknown) {
+    error.value = e instanceof Error ? e.message : 'Không thể nộp bài.'
+  }
+}
+</script>
+
+<template>
+  <div class="min-h-screen bg-slate-50 px-4 py-6">
+    <div class="mx-auto max-w-4xl">
+      <div v-if="error" class="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">
+        {{ error }}
+      </div>
+
+      <div v-else-if="submittedResult" class="rounded-2xl border border-emerald-200 bg-white p-8 text-center shadow-sm">
+        <h1 class="text-2xl font-bold text-slate-900">Đã nộp bài kiểm tra</h1>
+        <p class="mt-2 text-sm text-slate-600">Trạng thái: {{ submittedResult.status }}</p>
+        <p class="mt-4 text-4xl font-extrabold text-blue-600">{{ submittedResult.final_score }} điểm</p>
+      </div>
+
+      <template v-else-if="attempt && currentQuestion">
+        <header class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div>
+            <span class="text-xs font-semibold uppercase text-slate-500">
+              Câu {{ currentQuestion.display_order }} / {{ attempt.questions.length }}
+            </span>
+            <p class="text-xs text-slate-500">
+              Trạng thái lưu:
+              <strong v-if="saveStatus === 'saving'" class="text-amber-600">Đang lưu...</strong>
+              <strong v-else-if="saveStatus === 'saved'" class="text-emerald-600">Đã lưu lên máy chủ</strong>
+              <strong v-else-if="saveStatus === 'error'" class="text-red-600">Lỗi kết nối, hãy thử lại</strong>
+              <span v-else>Sẵn sàng</span>
+            </p>
+          </div>
+          <div class="flex items-center gap-3">
+            <span class="rounded-xl bg-blue-50 px-3.5 py-2 font-mono text-base font-bold text-blue-700">
+              {{ formattedClock }}
+            </span>
+            <button
+              type="button"
+              class="min-h-[44px] rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700"
+              @click="submitExam"
+            >
+              Nộp bài
+            </button>
+          </div>
+        </header>
+
+        <section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <p class="whitespace-pre-wrap text-base font-medium text-slate-900">
+            {{ currentQuestion.content }}
+          </p>
+
+          <div class="mt-5 space-y-3">
+            <button
+              v-for="opt in currentQuestion.options"
+              :key="opt.id"
+              type="button"
+              class="flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm transition"
+              :class="
+                currentQuestion.student_answer === opt.id
+                  ? 'border-blue-600 bg-blue-50 font-semibold text-blue-900'
+                  : 'border-slate-200 hover:border-slate-300'
+              "
+              @click="selectSingleOption(currentQuestion, opt.id)"
+            >
+              <span>{{ opt.content }}</span>
+            </button>
+          </div>
+
+          <div class="mt-6 flex items-center justify-between">
+            <button
+              type="button"
+              :disabled="currentIndex === 0"
+              class="min-h-[44px] rounded-xl border border-slate-200 px-4 text-sm font-semibold disabled:opacity-40"
+              @click="currentIndex -= 1"
+            >
+              ← Câu trước
+            </button>
+            <button
+              type="button"
+              :disabled="currentIndex >= attempt.questions.length - 1"
+              class="min-h-[44px] rounded-xl border border-slate-200 px-4 text-sm font-semibold disabled:opacity-40"
+              @click="currentIndex += 1"
+            >
+              Câu tiếp →
+            </button>
+          </div>
+        </section>
+      </template>
+    </div>
+  </div>
+</template>
