@@ -5,7 +5,8 @@ import { createRequire } from 'node:module'
 const require = createRequire(process.env.EASYCONNECT_BROWSER_PACKAGE ??
   'D:/laragon/www/easyconnect/package.json')
 const puppeteer = require('puppeteer-core')
-const origin = 'http://127.0.0.1:18091'
+const origin = new URL(process.env.EC_E2E_ORIGIN ?? 'http://127.0.0.1:18091').origin
+assert.match(origin, /^http:\/\/(127\.0\.0\.1|localhost):\d+$/)
 const executablePath = process.env.EASYCONNECT_BROWSER_EXE ??
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 
@@ -73,12 +74,13 @@ try {
   await teacher.reload()
   await teacher.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
   await teacher.goto(`${origin}/app?source=pwa`)
-  await verifyVisibleHeading(teacher, '/login', 'Đăng nhập EasyConnect')
+  await teacher.waitForFunction(() => location.pathname === '/login' &&
+    Boolean(document.querySelector('form input[autocomplete="current-password"]')))
   console.log('PASS mobile student navigation and warm Service Worker /app redirect')
 
   await login(teacher, 'TEACHER')
   await teacher.goto(`${origin}/teacher/classes`)
-  await verifyVisibleHeading(teacher, '/teacher/classes', 'Quản lý lớp học')
+  await verifyVisibleHeading(teacher, '/teacher/classes', 'Lớp học của tôi')
   await teacher.locator('button ::-p-text(Tạo lớp học mới)').click()
   const className = 'Lớp kiểm thử đối chiếu'
   await teacher.type('form input[required]', className)

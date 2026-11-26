@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { WORKSPACE_ICONS } from '../data/workspaceIcons'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { apiRequest, type NotificationItem } from '../services/api'
@@ -15,7 +16,8 @@ const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
-const collapsed = ref(false)
+const collapsed = ref(true)
+const sidebarHovered = ref(false)
 const mobileMenuOpen = ref(false)
 const notifOpen = ref(false)
 const notifs = ref<NotificationItem[]>([])
@@ -29,7 +31,15 @@ const activeSection = computed<'teacher' | 'student' | 'admin'>(() => {
   return 'student'
 })
 
-const navItems = computed(() => {
+interface NavigationItem {
+  to: string
+  label: string
+  short: string
+  icon?: keyof typeof WORKSPACE_ICONS
+  group?: string
+}
+
+const navItems = computed<NavigationItem[]>(() => {
   if (activeSection.value === 'admin') {
     return [
       { to: '/admin/dashboard', label: 'Tổng quan', short: 'Tổng quan' },
@@ -49,36 +59,98 @@ const navItems = computed(() => {
   }
   if (activeSection.value === 'teacher') {
     return [
-      { to: '/teacher/dashboard', label: 'Dashboard', short: 'Tổng quan' },
-      { to: '/teacher/classes', label: 'Lớp học', short: 'Lớp học' },
-      { to: '/teacher/content', label: 'Kho học liệu', short: 'Học liệu' },
-      { to: '/teacher/assignments', label: 'Bài tập & Chấm bài', short: 'Bài tập' },
-      { to: '/teacher/questions', label: 'Ngân hàng câu hỏi', short: 'Câu hỏi' },
-      { to: '/teacher/exam-import', label: 'Nhập đề từ Word/Excel', short: 'Nhập đề' },
-      { to: '/teacher/quizzes', label: 'Đề kiểm tra & Kết quả', short: 'Đề thi' },
-      { to: '/teacher/connect-google-drive', label: 'Google Drive', short: 'Drive' },
-      { to: '/teacher/subscription', label: 'Gói dịch vụ & Quota', short: 'Gói' },
-      { to: '/teacher/settings', label: 'Cài đặt & Kết nối', short: 'Cài đặt' },
-      { to: '/huong-dan-cai-dat', label: 'Cài đặt lên điện thoại', short: 'Cài ứng dụng' }
+      { to: '/teacher/dashboard', label: 'Dashboard', short: 'Trang chủ', icon: 'dashboard', group: 'Giảng dạy' },
+      { to: '/teacher/classes', label: 'Lớp học', short: 'Lớp học', icon: 'classes' },
+      { to: '/teacher/content', label: 'Kho học liệu', short: 'Học liệu', icon: 'content' },
+      { to: '/teacher/assignments', label: 'Bài tập & Chấm bài', short: 'Bài tập', icon: 'assignments' },
+      { to: '/teacher/questions', label: 'Ngân hàng câu hỏi', short: 'Câu hỏi', icon: 'questions', group: 'Kiểm tra & Đánh giá' },
+      { to: '/teacher/exam-import', label: 'Nhập đề từ Word/Excel', short: 'Nhập đề', icon: 'import' },
+      { to: '/teacher/quizzes', label: 'Đề kiểm tra & Kết quả', short: 'Đề thi', icon: 'quizzes' },
+      { to: '/teacher/subscription', label: 'Gói dịch vụ & Quota', short: 'Gói', icon: 'subscription', group: 'Gói cước & Tài khoản' },
+      { to: '/teacher/connect-google-drive', label: 'Google Drive', short: 'Drive', icon: 'folder' },
+      { to: '/teacher/settings', label: 'Cài đặt & Kết nối', short: 'Cài đặt', icon: 'settings' },
+      { to: '/huong-dan-cai-dat', label: 'Cài đặt lên điện thoại', short: 'Cài ứng dụng', icon: 'install' }
     ]
   }
   return [
-    { to: '/student/dashboard', label: 'Tổng quan', short: 'Tổng quan' },
-    { to: '/student/join-class', label: 'Vào lớp bằng mã', short: 'Vào lớp' },
-    { to: '/student/assignments', label: 'Bài tập & Kết quả', short: 'Bài tập' },
-    { to: '/student/account', label: 'Hồ sơ & Thành tích', short: 'Tài khoản' },
-    { to: '/account/security', label: 'Bảo mật tài khoản', short: 'Bảo mật' }
+    { to: '/student/dashboard', label: 'Trang chủ', short: 'Trang chủ', icon: 'dashboard' },
+    { to: '/student/dashboard#classes', label: 'Lớp học của tôi', short: 'Lớp học', icon: 'content' },
+    { to: '/student/join-class', label: 'Vào lớp bằng mã', short: 'Vào lớp', icon: 'join' },
+    { to: '/student/assignments', label: 'Bài tập & Kết quả', short: 'Bài tập', icon: 'assignments' },
+    { to: '/student/account', label: 'Hồ sơ & Thành tích', short: 'Tài khoản', icon: 'account' },
+    { to: '/account/security', label: 'Bảo mật tài khoản', short: 'Bảo mật', icon: 'settings' }
   ]
 })
 
-const hasMoreNavigation = computed(() => navItems.value.length > 5)
-const mobileBottomNav = computed(() => navItems.value.slice(0, hasMoreNavigation.value ? 4 : 5))
+const mobileBottomNav = computed(() => {
+  if (activeSection.value === 'student') {
+    return navItems.value.filter(item => item.to !== '/account/security' && item.to !== '/student/assignments')
+  }
+  return navItems.value.slice(0, 4)
+})
+const teacherCollapsed = computed(() => activeSection.value === 'teacher' && collapsed.value)
+const narrowSidebar = computed(() => teacherCollapsed.value && !sidebarHovered.value)
+const pageTitle = computed(() => navItems.value.find(item => item.to === route.path)?.label ?? 'EasyConnect')
+const dashboardPath = computed(() => `/${activeSection.value}/dashboard`)
+const userInitial = computed(() => auth.user?.name.trim().slice(0, 1).toLocaleUpperCase('vi') || 'E')
+
+function isActive(target: string) {
+  if (target === '/student/dashboard#classes') {
+    return route.path === '/student/dashboard' && route.hash === '#classes'
+  }
+  if (target === '/student/dashboard' && route.hash === '#classes') return false
+  return route.path === target || route.path.startsWith(target + '/')
+}
+
+function sidebarPreferenceKey() {
+  return auth.user ? `ec_teacher_sidebar_collapsed_${auth.user.public_id}` : null
+}
+
+watch(() => auth.user?.public_id, () => {
+  const key = sidebarPreferenceKey()
+  if (!key) return
+  try {
+    collapsed.value = window.localStorage.getItem(key) !== 'false'
+  } catch {
+    collapsed.value = true
+  }
+}, { immediate: true })
+
+function toggleSidebar() {
+  collapsed.value = !collapsed.value
+  sidebarHovered.value = false
+  const key = sidebarPreferenceKey()
+  if (key) {
+    try {
+      window.localStorage.setItem(key, String(collapsed.value))
+    } catch {
+      // Keep the in-memory preference when browser storage is unavailable.
+    }
+  }
+}
+
+function onSidebarShortcut(event: KeyboardEvent) {
+  if (activeSection.value !== 'teacher' || !event.ctrlKey || event.altKey || event.shiftKey ||
+      event.key.toLowerCase() !== 'b' || !window.matchMedia('(min-width: 1024px)').matches ||
+      (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]'))) return
+  event.preventDefault()
+  toggleSidebar()
+}
+
+watch(() => route.fullPath, () => {
+  mobileMenuOpen.value = false
+  notifOpen.value = false
+  sidebarHovered.value = false
+})
 
 onMounted(async () => {
+  window.addEventListener('keydown', onSidebarShortcut)
   if (!auth.loaded) {
     await auth.fetchSession()
   }
 })
+
+onUnmounted(() => window.removeEventListener('keydown', onSidebarShortcut))
 
 async function openNotifs() {
   notifOpen.value = !notifOpen.value
@@ -108,92 +180,95 @@ async function onLogout() {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50 text-slate-900 lg:flex">
+  <div class="ec-public-copy min-h-screen bg-[#F6F9FC] text-slate-900 lg:flex" :class="{ 'ec-student-shell': activeSection === 'student' }">
     <a href="#ec-main" class="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-white focus:p-3">Đến nội dung chính</a>
-    <!-- Desktop Sidebar -->
+    <div class="hidden shrink-0 lg:block" :class="teacherCollapsed ? 'w-[68px]' : activeSection === 'teacher' ? 'w-64' : 'w-60'" aria-hidden="true" />
     <aside
-      class="hidden shrink-0 flex-col border-r border-slate-200 bg-white lg:flex"
-      :class="collapsed && activeSection === 'teacher' ? 'w-[68px]' : activeSection === 'teacher' ? 'w-64' : 'w-60'"
+      id="workspace-sidebar"
+      class="fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-slate-200 bg-white transition-[width] duration-200 motion-reduce:transition-none lg:flex"
+      :class="narrowSidebar ? 'w-[68px]' : activeSection === 'teacher' ? ['w-64', { 'shadow-2xl': teacherCollapsed }] : 'w-60'"
+      @mouseenter="sidebarHovered = true"
+      @mouseleave="sidebarHovered = false"
     >
-      <div class="flex h-16 items-center justify-between border-b border-slate-200 px-4">
-        <router-link :to="activeSection === 'admin' ? '/admin/dashboard' : activeSection === 'teacher' ? '/teacher/dashboard' : '/student/dashboard'" class="flex items-center gap-2.5 overflow-hidden">
-          <img src="/images/logo-ui.webp" alt="EasyConnect" class="h-8 w-auto shrink-0" />
-          <span v-if="!(collapsed && activeSection === 'teacher')" class="truncate font-extrabold text-slate-900">EasyConnect</span>
-        </router-link>
-        <button
-          v-if="activeSection === 'teacher'"
-          type="button"
-          class="rounded-lg p-1.5 text-xs font-semibold text-slate-500 hover:bg-slate-100"
-          :title="collapsed ? 'Mở rộng' : 'Thu gọn'"
-          @click="collapsed = !collapsed"
-        >
-          {{ collapsed ? '→' : '←' }}
-        </button>
+      <div class="flex h-16 shrink-0 items-center border-b border-slate-100" :class="narrowSidebar ? 'justify-center' : 'px-5'">
+        <RouterLink :to="dashboardPath" class="flex min-w-0 items-center gap-3" aria-label="EasyConnect – Trang chủ">
+          <img src="/images/logo-ui.webp" alt="" class="h-8 w-8 shrink-0 object-contain" />
+          <div v-if="!narrowSidebar" class="min-w-0">
+            <p class="truncate font-extrabold leading-tight tracking-tight text-slate-900">EasyConnect</p>
+            <p v-if="activeSection !== 'admin'" class="text-[9px] font-black uppercase tracking-wider" :class="activeSection === 'student' ? 'text-emerald-700' : 'text-blue-700'">
+              {{ activeSection === 'student' ? 'Student Portal' : 'Teacher Workspace' }}
+            </p>
+          </div>
+        </RouterLink>
       </div>
-
-      <nav class="flex-1 space-y-1 overflow-y-auto p-3">
-        <router-link
-          v-for="item in navItems"
-          :key="item.to"
-          :to="item.to"
-          class="flex min-h-[42px] items-center gap-2 rounded-xl px-3 text-sm font-medium transition"
-          :class="route.path === item.to || (item.to !== '/teacher/dashboard' && item.to !== '/student/dashboard' && item.to !== '/admin/dashboard' && route.path.startsWith(item.to))
-            ? 'bg-blue-50 font-semibold text-blue-700'
-            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'"
-        >
-          <span class="h-2 w-2 shrink-0 rounded-full" :class="route.path.startsWith(item.to) ? 'bg-blue-600' : 'bg-slate-300'" />
-          <span v-if="!(collapsed && activeSection === 'teacher')" class="truncate">{{ item.label }}</span>
-        </router-link>
+      <nav aria-label="Điều hướng không gian" class="flex-1 space-y-1 overflow-x-hidden overflow-y-auto py-4" :class="narrowSidebar ? 'px-2' : 'px-3.5'">
+        <template v-for="item in navItems" :key="item.to">
+          <p v-if="item.group && !narrowSidebar" class="px-3 pb-2 pt-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">{{ item.group }}</p>
+          <RouterLink :to="item.to" :title="narrowSidebar ? item.label : undefined" :aria-label="item.label"
+            class="workspace-link flex min-h-[44px] items-center gap-3 rounded-xl px-3 text-sm font-semibold transition hover:bg-slate-50"
+            :class="[{ 'is-active': isActive(item.to) }, narrowSidebar ? 'justify-center px-0' : 'text-slate-600']">
+            <svg v-if="item.icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="workspace-icon h-5 w-5 shrink-0">
+              <path :d="WORKSPACE_ICONS[item.icon]" />
+            </svg>
+            <span v-if="!narrowSidebar" class="truncate">{{ item.label }}</span>
+          </RouterLink>
+        </template>
       </nav>
-
-      <div class="border-t border-slate-200 p-3 text-xs text-slate-500">
-        <router-link to="/account/security" class="block rounded-lg px-3 py-2 font-semibold text-slate-700 hover:bg-slate-100">
-          {{ collapsed && activeSection === 'teacher' ? 'Bảo mật' : 'Bảo mật & Khôi phục' }}
-        </router-link>
+      <div class="border-t border-slate-100 px-3.5 py-2">
+        <RouterLink to="/account/security" class="flex min-h-[44px] items-center gap-2 rounded-xl px-2 text-xs font-semibold hover:bg-slate-100" :class="{ 'justify-center': narrowSidebar }" aria-label="Bảo mật và khôi phục tài khoản">
+          <span class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-blue-100 font-bold text-blue-700" aria-hidden="true">{{ userInitial }}</span>
+          <span v-if="!narrowSidebar" class="truncate">{{ auth.user?.name || 'Bảo mật & Khôi phục' }}</span>
+        </RouterLink>
       </div>
     </aside>
 
     <!-- Main Content Column -->
-    <div class="flex min-w-0 flex-1 flex-col pb-20 lg:pb-0">
+    <div class="flex min-w-0 flex-1 flex-col pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0">
       <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div class="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-4 sm:h-16">
-          <div class="flex min-w-0 items-center gap-2 lg:hidden">
-            <img src="/images/logo-ui.webp" alt="EasyConnect" class="h-8 w-auto shrink-0" />
-            <span class="truncate font-bold text-slate-900">EasyConnect</span>
+        <div class="flex min-h-14 items-center justify-between gap-2 px-3 pt-[env(safe-area-inset-top)] sm:min-h-16 sm:px-6 lg:px-8">
+          <div class="flex min-w-0 items-center gap-2">
+            <button v-if="activeSection === 'teacher'" type="button" aria-controls="workspace-sidebar" :aria-expanded="!teacherCollapsed"
+              :aria-label="teacherCollapsed ? 'Mở rộng thanh điều hướng' : 'Thu gọn thanh điều hướng'"
+              :title="teacherCollapsed ? 'Mở rộng menu (Ctrl+B)' : 'Thu gọn menu (Ctrl+B)'"
+              class="hidden h-10 w-10 shrink-0 place-items-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600 lg:grid" @click="toggleSidebar">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path :d="teacherCollapsed ? 'M9 3v18m5-12 3 3-3 3' : 'M9 3v18m7-12-3 3 3 3'" />
+              </svg>
+            </button>
+            <RouterLink :to="dashboardPath" class="flex shrink-0 items-center lg:hidden" aria-label="EasyConnect – Trang chủ">
+              <img src="/images/logo-ui.webp" alt="" class="h-7 w-7 object-contain" />
+            </RouterLink>
+            <p class="truncate text-xs font-bold tracking-tight text-slate-900 sm:text-base">{{ pageTitle }}</p>
           </div>
 
-          <div class="hidden min-w-0 items-center gap-2 lg:flex">
-            <label v-if="auth.workspaces.length > 0 && activeSection !== 'admin'" class="flex items-center gap-2 text-xs text-slate-500">
-              <span>Không gian:</span>
-              <select
-                :value="auth.user?.active_workspace_public_id || ''"
-                class="min-h-[36px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800"
-                @change="onWorkspaceChange"
-              >
-                <option v-for="ws in auth.workspaces" :key="`${ws.public_id}-${ws.role}`" :value="ws.public_id">
-                  {{ ws.name }} ({{ ws.role }})
-                </option>
-              </select>
-            </label>
-          </div>
+          <label v-if="auth.workspaces.length > 0 && activeSection !== 'admin'" class="ml-auto flex min-w-0 items-center text-xs text-slate-500">
+            <span class="sr-only">Không gian làm việc</span>
+            <select :value="auth.user?.active_workspace_public_id || ''" class="min-h-[36px] w-20 max-w-44 truncate rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 sm:w-auto" @change="onWorkspaceChange">
+              <option v-for="ws in auth.workspaces" :key="`${ws.public_id}-${ws.role}`" :value="ws.public_id">{{ ws.name }} ({{ ws.role }})</option>
+            </select>
+          </label>
 
           <div class="relative flex shrink-0 items-center gap-2">
             <button
               type="button"
-              class="relative inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              class="relative inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 lg:min-h-[44px]"
+              aria-label="Thông báo" aria-controls="workspace-notifications" :aria-expanded="notifOpen"
               @click="openNotifs"
             >
-              Thông báo
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5" aria-hidden="true">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0" />
+              </svg>
               <span
                 v-if="auth.unreadCount > 0"
-                class="ml-1.5 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-blue-600 px-1.5 text-[11px] font-bold text-white"
+                class="absolute -right-1 -top-1 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-blue-600 px-1.5 text-[11px] font-bold text-white"
               >
                 {{ auth.unreadCount }}
               </span>
             </button>
 
             <div
-              v-if="notifOpen"
+              v-if="notifOpen" id="workspace-notifications"
               class="absolute right-0 top-14 z-50 w-80 max-w-[90vw] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl"
             >
               <div class="mb-2 flex items-center justify-between">
@@ -226,41 +301,70 @@ async function onLogout() {
             </router-link>
             <button
               type="button"
-              class="min-h-[44px] whitespace-nowrap rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              class="hidden min-h-[44px] whitespace-nowrap rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 lg:inline-flex lg:items-center"
               @click="onLogout"
             >
               Đăng xuất
+            </button>
+            <button type="button" aria-label="Mở menu tùy chọn" aria-controls="workspace-mobile-menu"
+              :aria-expanded="mobileMenuOpen" class="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-blue-50 text-sm font-bold text-blue-700 lg:hidden"
+              @click="mobileMenuOpen = !mobileMenuOpen" @keydown.esc="mobileMenuOpen = false">
+              {{ userInitial }}
             </button>
           </div>
         </div>
       </header>
 
-      <main id="ec-main" tabindex="-1" class="mx-auto w-full max-w-7xl flex-1 px-4 py-6">
+      <main id="ec-main" tabindex="-1" class="mx-auto w-full max-w-7xl flex-1 px-3 py-4 sm:px-6 sm:py-6 lg:px-8">
         <slot />
       </main>
     </div>
 
-    <nav v-show="mobileMenuOpen && hasMoreNavigation" id="workspace-mobile-menu" aria-label="Tất cả chức năng"
-      class="fixed inset-x-0 bottom-[52px] z-40 max-h-[60dvh] overflow-y-auto rounded-t-2xl border bg-white p-3 shadow-xl lg:hidden"
+    <nav v-show="mobileMenuOpen" id="workspace-mobile-menu" aria-label="Tất cả chức năng"
+      class="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-40 max-h-[60dvh] overflow-y-auto rounded-t-2xl border bg-white p-3 shadow-xl lg:hidden"
       @keydown.esc="mobileMenuOpen = false">
       <router-link v-for="item in navItems" :key="item.to" :to="item.to"
-        class="flex min-h-[44px] items-center rounded-lg px-3 text-sm font-medium hover:bg-blue-50"
-        @click="mobileMenuOpen = false">{{ item.label }}</router-link>
+        class="workspace-link flex min-h-[44px] items-center gap-3 rounded-lg px-3 text-sm font-medium hover:bg-blue-50"
+        :class="{ 'is-active': isActive(item.to) }" @click="mobileMenuOpen = false">
+        <svg v-if="item.icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0"><path :d="WORKSPACE_ICONS[item.icon]" /></svg>
+        {{ item.label }}
+      </router-link>
+      <button type="button" class="mt-2 flex min-h-[44px] w-full items-center rounded-lg border-t border-slate-100 px-3 text-left text-sm font-semibold text-red-700 hover:bg-red-50" @click="onLogout">Đăng xuất</button>
     </nav>
-    <nav aria-label="Điều hướng nhanh" class="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white lg:hidden">
+    <nav aria-label="Điều hướng nhanh" class="fixed inset-x-0 bottom-0 z-40 grid border-t border-slate-200/90 bg-white/95 px-1 pb-[env(safe-area-inset-bottom)] pt-1.5 shadow-[0_-4px_16px_rgba(0,0,0,0.04)] backdrop-blur-md lg:hidden" :class="activeSection === 'student' ? 'grid-cols-4' : 'grid-cols-5'">
       <router-link
         v-for="item in mobileBottomNav"
         :key="item.to"
         :to="item.to"
         class="flex min-h-[52px] flex-col items-center justify-center px-1 text-[11px] font-semibold"
-        :class="route.path.startsWith(item.to) ? 'text-blue-600' : 'text-slate-500'"
+        :class="isActive(item.to) ? 'workspace-mobile-active font-bold' : 'text-slate-500'"
         @click="mobileMenuOpen = false"
       >
-        <span class="truncate">{{ item.short }}</span>
+        <svg v-if="item.icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0"><path :d="WORKSPACE_ICONS[item.icon]" /></svg>
+        <span class="mt-0.5 truncate">{{ item.short }}</span>
       </router-link>
-      <button v-if="hasMoreNavigation" type="button" aria-controls="workspace-mobile-menu"
-        :aria-expanded="mobileMenuOpen" class="min-h-[52px] px-1 text-[11px] font-semibold text-slate-700"
-        @click="mobileMenuOpen = !mobileMenuOpen" @keydown.esc="mobileMenuOpen = false">{{ mobileMenuOpen ? 'Đóng' : 'Thêm' }}</button>
+      <button v-if="activeSection !== 'student'" type="button" aria-controls="workspace-mobile-menu"
+        :aria-expanded="mobileMenuOpen" class="flex min-h-[52px] flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-semibold text-slate-700"
+        @click="mobileMenuOpen = !mobileMenuOpen" @keydown.esc="mobileMenuOpen = false">
+          <span class="grid h-6 w-6 place-items-center rounded-full bg-slate-100 text-xs font-bold text-slate-700" aria-hidden="true">{{ userInitial }}</span>
+          {{ mobileMenuOpen ? 'Đóng' : activeSection === 'teacher' ? 'Cá nhân' : 'Thêm' }}
+      </button>
     </nav>
   </div>
 </template>
+
+<style scoped>
+.workspace-link {
+  --workspace-active-bg: #eff6ff;
+  --workspace-active-text: #1d4ed8;
+}
+.workspace-icon { color: #64748b; }
+.workspace-link.is-active { background: var(--workspace-active-bg); color: var(--workspace-active-text); }
+.workspace-link.is-active .workspace-icon { color: currentColor; }
+.workspace-mobile-active { color: #1d4ed8; }
+.ec-student-shell .workspace-link {
+  --workspace-active-bg: #edfaf5;
+  --workspace-active-text: #087654;
+}
+.ec-student-shell .workspace-mobile-active { color: #087654; }
+</style>
