@@ -12,7 +12,7 @@ export default defineConfig({
       manifest: false, // Served dynamically by Rust /manifest.webmanifest (tenant-aware)
       workbox: {
         // Strict security rule: NEVER cache API, auth, private files, or exam endpoints
-        navigateFallbackDenylist: [/^\/app(?:\?|$)/, /^\/api\//, /^\/auth\//, /^\/files\//, /^\/resources\//, /^\/metrics/],
+        navigateFallbackDenylist: [/^\/app(?:\?|$)/, /^\/api\//, /^\/auth\//, /^\/reset-password\//, /^\/j\//, /^\/files\//, /^\/resources\//, /^\/metrics/],
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.pathname.startsWith('/assets/') || url.pathname.startsWith('/images/'),

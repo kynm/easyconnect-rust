@@ -25,23 +25,39 @@ async function onSubmit() {
 </script>
 
 <template>
-  <div class="flex min-h-screen items-center justify-center bg-slate-900 px-4 py-10">
-    <div class="w-full max-w-md rounded-2xl border border-slate-700 bg-white p-6 shadow-xl sm:p-8">
-      <div class="mb-6 text-center">
-        <img src="/images/logo-ui.webp" alt="EasyConnect Admin" class="mx-auto h-10 w-auto" />
-        <h1 class="mt-3 text-xl font-extrabold text-slate-900">Cổng Quản trị Hệ thống</h1>
-        <p class="mt-1 text-xs text-slate-500">Chỉ dành cho Super Admin / Finance / Support Admin</p>
+  <main class="ec-public-copy flex min-h-screen items-center justify-center bg-slate-950 p-4 text-slate-100">
+    <div class="w-full max-w-md">
+      <header class="mb-8 text-center">
+        <span class="mb-3 inline-grid h-12 w-12 place-items-center rounded-xl bg-blue-600 text-xl font-black text-white shadow-lg shadow-blue-600/30" aria-hidden="true">EC</span>
+        <h1 class="text-xl font-extrabold tracking-tight text-white">EasyConnect Super Admin</h1>
+        <p class="mt-1 text-xs text-slate-400">Cổng điều hành &amp; Quản trị dịch vụ SaaS EasyConnect</p>
+      </header>
+      <div class="rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl sm:p-8">
+        <p v-if="error" role="alert" class="mb-5 rounded-xl border border-rose-800 bg-rose-950/60 p-3 text-xs text-rose-300">{{ error }}</p>
+        <form class="space-y-4" @submit.prevent="onSubmit">
+          <div>
+            <label for="admin-identifier" class="mb-1.5 block text-xs font-semibold text-slate-300">Email hoặc tên đăng nhập quản trị</label>
+            <input id="admin-identifier" v-model="identifier" autocomplete="username" required autofocus
+              class="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus-visible:ring-2 focus-visible:ring-blue-500"
+              placeholder="Email hoặc tên đăng nhập" />
+          </div>
+          <div>
+            <label for="admin-password" class="mb-1.5 block text-xs font-semibold text-slate-300">Mật khẩu xác thực</label>
+            <input id="admin-password" v-model="password" type="password" autocomplete="current-password" required
+              class="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus-visible:ring-2 focus-visible:ring-blue-500"
+              placeholder="••••••••••••" />
+          </div>
+          <button type="submit" :disabled="submitting" class="mt-2 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-blue-600/25 hover:bg-blue-500 disabled:opacity-60">
+            <svg aria-hidden="true" class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+            {{ submitting ? 'Đang xác thực…' : 'Đăng nhập Quản trị' }}
+          </button>
+        </form>
       </div>
-
-      <div v-if="error" class="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ error }}</div>
-
-      <form class="space-y-4" @submit.prevent="onSubmit">
-        <input v-model="identifier" type="text" required placeholder="Email / Tên đăng nhập Admin" class="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm" />
-        <input v-model="password" type="password" required placeholder="Mật khẩu" class="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm" />
-        <button type="submit" :disabled="submitting" class="min-h-[44px] w-full rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800">
-          {{ submitting ? 'Đang xác thực...' : 'Đăng nhập Quản trị' }}
-        </button>
-      </form>
+      <p class="mt-6 text-center text-xs">
+        <RouterLink to="/" class="text-slate-400 hover:text-white">← Quay lại trang chủ EasyConnect</RouterLink>
+      </p>
     </div>
-  </div>
+  </main>
 </template>

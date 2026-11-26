@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import GuestAuthLayout from '../components/GuestAuthLayout.vue'
 import AuthField from '../components/AuthField.vue'
@@ -8,6 +8,7 @@ import { beginGoogleLogin } from '../services/api'
 
 const auth = useAuthStore()
 const router = useRouter()
+const route = useRoute()
 
 const identifier = ref('')
 const password = ref('')
@@ -22,6 +23,12 @@ async function onSubmit() {
     const user = await auth.login(identifier.value, password.value)
     if (user.is_admin) {
       await router.push('/admin/dashboard')
+      return
+    }
+    const invitation = route.query.redirect
+    if (user.active_workspace_role === 'student' && typeof invitation === 'string' &&
+        /^\/j\/[A-Za-z0-9_-]+$/.test(invitation)) {
+      await router.push(invitation)
       return
     }
     const target =

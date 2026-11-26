@@ -126,6 +126,21 @@ async fn health_metrics_and_easycheck_removed() {
     assert_eq!(body["id"], "/");
     assert_eq!(body["start_url"], "/app");
 
+    // Treat invitation and password reset tokens as sensitive even in SPA navigations.
+    for path in ["/j/test-link", "/reset-password/test-link"] {
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.headers()["cache-control"], "private, no-store");
+        assert_eq!(res.headers()["referrer-policy"], "no-referrer");
+        assert_eq!(
+            res.headers()["x-robots-tag"],
+            "noindex, nofollow, noarchive"
+        );
+    }
+
     // 3. EasyCheck legacy endpoints MUST return 404
     for removed in [
         "/api/v1/attendance",

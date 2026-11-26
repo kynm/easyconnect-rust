@@ -28,6 +28,7 @@ describe('EasyConnect Vue 3 Router & Independence', () => {
       '/onboarding',
       '/account/security',
       '/recover-account',
+      '/reset-password/:token',
       '/teacher/dashboard',
       '/teacher/classes',
       '/teacher/classes/:publicId',

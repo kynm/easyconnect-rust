@@ -1,7 +1,7 @@
 use crate::app::AppState;
 use crate::error::AppError;
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, Method};
+use axum::http::{HeaderValue, Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
@@ -52,7 +52,9 @@ pub async fn auth_rate_limit(req: Request, next: Next) -> Response {
 /// Attach defense-in-depth security headers and `X-Robots-Tag: noindex, nofollow` on private routes.
 pub async fn security_headers(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
-    let is_private = path.starts_with("/api/")
+    let has_link_token = path.starts_with("/j/") || path.starts_with("/reset-password/");
+    let is_private = has_link_token
+        || path.starts_with("/api/")
         || path.starts_with("/teacher")
         || path.starts_with("/student")
         || path.starts_with("/admin")
@@ -75,6 +77,14 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
         "permissions-policy",
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
+
+    if has_link_token {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    }
 
     if is_private {
         headers.insert(

@@ -60,6 +60,7 @@ export const router = createRouter({
     { path: '/onboarding', name: 'onboarding', component: OnboardingView },
     { path: '/account/security', name: 'account-security', component: AccountSecurityView },
     { path: '/recover-account', name: 'recover-account', component: RecoverAccountView },
+    { path: '/reset-password/:token', name: 'reset-password', component: () => import('../views/ResetPasswordView.vue') },
 
     // Teacher Portal
     { path: '/teacher/dashboard', name: 'teacher-dashboard', component: DashboardView },
