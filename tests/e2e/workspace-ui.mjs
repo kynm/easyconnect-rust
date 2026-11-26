@@ -43,15 +43,29 @@ try {
   for (const [role, pages] of scenarios) {
     const context = await browser.createBrowserContext()
     const page = await signIn(context, role)
+    let detailRoute
+    if (role === 'TEACHER') {
+      const classroom = await page.evaluate(async () => {
+        const response = await fetch('/api/v1/classes', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Lớp kiểm thử giao diện', subject: 'Toán', grade: '12' })
+        })
+        if (!response.ok) throw new Error(`Create class HTTP ${response.status}`)
+        return (await response.json()).data
+      })
+      assert.match(classroom.public_id, /^[0-9A-HJKMNP-TV-Z]{26}$/)
+      detailRoute = `/teacher/classes/${classroom.public_id}`
+      pages.splice(1, 0, [detailRoute, 'main .teacher-class-banner h1', 'teacher-class-detail'])
+    }
     for (const [width, height] of viewports) {
       await page.setViewport({ width, height })
-      for (const [route, heading] of pages) {
+      for (const [route, heading, filename] of pages) {
         await page.goto(origin + route)
         await page.waitForSelector(heading, { visible: true })
         await page.evaluate(() => document.fonts.ready.then(() => undefined))
         assert.equal(new URL(page.url()).pathname, route)
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${route} ${width}px`)
-        await page.screenshot({ path: resolve(out, `${route.slice(1).replaceAll('/', '-')}-${width}.png`) })
+        await page.screenshot({ path: resolve(out, `${filename ?? route.slice(1).replaceAll('/', '-')}-${width}.png`) })
         captures++
       }
     }
@@ -69,6 +83,23 @@ try {
       await page.waitForSelector('dialog[open] #teacher-class-name')
       await page.keyboard.press('Escape')
       await page.waitForSelector('dialog[open]', { hidden: true })
+      await page.setViewport({ width: 390, height: 844 })
+      await page.goto(origin + detailRoute)
+      await page.waitForSelector('.teacher-class-banner h1')
+      await page.click('button[aria-label="Tất cả chuyên mục"]')
+      await page.locator('dialog[open] button ::-p-text(Lộ trình học)').click()
+      await page.waitForSelector('#class-section-roadmap[aria-current="true"]')
+      await page.locator('.teacher-class-banner button ::-p-text(Chia sẻ lớp học)').click()
+      await page.waitForSelector('#class-section-manage[aria-current="true"]')
+      await page.locator('.teacher-class-banner button ::-p-text(Cập nhật lớp)').click()
+      const updatedName = 'Lớp đã cập nhật từ trình duyệt'
+      await page.locator('dialog[open] input[autofocus]').fill(updatedName)
+      const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().endsWith(detailRoute.split('/').at(-1)))
+      await page.click('dialog[open] button[type=submit]')
+      assert.equal((await saved).status(), 200)
+      await page.waitForSelector('dialog[open]', { hidden: true })
+      await page.reload()
+      await page.waitForFunction(name => document.querySelector('.teacher-class-banner h1')?.textContent.trim() === name, {}, updatedName)
     } else {
       await page.setViewport({ width: 390, height: 844 })
       await page.goto(origin + '/student/dashboard')
@@ -83,7 +114,7 @@ try {
     await context.close()
   }
   assert.deepEqual(errors, [])
-  console.log(`PASS ${captures} workspace captures, sidebar persistence, dialog cancel and mobile student navigation`)
+  console.log(`PASS ${captures} workspace captures, sidebar persistence, mobile sections and class edits after reload`)
 } finally {
   await browser.close()
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import ClassGradebook from '../components/ClassGradebook.vue'
@@ -74,10 +74,82 @@ const newPost = ref('')
 const posting = ref(false)
 const commentForm = ref({ student_public_id: '', comment: '', period_key: '2026-11' })
 const error = ref<string | null>(null)
+const loadError = ref('')
+const editDialog = ref<HTMLDialogElement>()
+const sectionsDialog = ref<HTMLDialogElement>()
+const editForm = ref({ name: '', subject: '', grade: '', school_year: '', description: '' })
+const editError = ref('')
+const savingClass = ref(false)
+const copied = ref('')
+const classEndpoint = `/api/v1/classes/${encodeURIComponent(classPublicId)}`
+const teacherName = computed(() => members.value.find(member => member.role === 'OWNER')?.name
+  ?? (classroom.value?.member_role === 'OWNER' ? auth.user?.name : undefined))
+const canUpdate = computed(() => isTeacher.value && ['OWNER', 'TEACHER', 'ASSISTANT'].includes(classroom.value?.member_role ?? ''))
+const sections = computed(() => ([
+  { key: 'feed', title: 'Bảng tin' },
+  { key: 'roadmap', title: 'Lộ trình học', count: phases.value.length },
+  { key: 'lessons', title: 'Bài giảng', count: materials.value.lessons.length },
+  { key: 'resources', title: 'Tài liệu', count: materials.value.resources.length },
+  { key: 'quizzes', title: 'Kiểm tra', count: quizAssignments.value.length },
+  { key: 'manage', title: 'Thành viên', count: members.value.length, teacherOnly: true },
+  { key: 'gradebook', title: 'Bảng điểm', teacherOnly: true },
+  { key: 'comments', title: 'Nhận xét' },
+] as const).filter(section => !('teacherOnly' in section) || isTeacher.value))
+let copyTimeout: ReturnType<typeof setTimeout>
+
+async function copyClassCode() {
+  if (!classroom.value) return
+  clearTimeout(copyTimeout)
+  try {
+    await navigator.clipboard.writeText(classroom.value.class_code)
+    copied.value = 'Đã chép'
+  } catch {
+    copied.value = 'Hãy chọn mã lớp để sao chép'
+  }
+  copyTimeout = setTimeout(() => { copied.value = '' }, 2500)
+}
+
+function selectSection(section: typeof activeTab.value) {
+  activeTab.value = section
+  sectionsDialog.value?.close()
+  document.getElementById(`class-section-${section}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+function openEdit() {
+  const current = classroom.value
+  if (!current) return
+  editForm.value = {
+    name: current.name, subject: current.subject ?? '', grade: current.grade ?? '',
+    school_year: current.school_year ?? '', description: current.description ?? ''
+  }
+  editError.value = ''
+  editDialog.value?.showModal()
+}
+
+async function saveClass() {
+  if (savingClass.value) return
+  savingClass.value = true
+  editError.value = ''
+  try {
+    await apiRequest(classEndpoint, { method: 'PATCH', body: JSON.stringify(editForm.value) })
+    classroom.value = await apiRequest<ClassItem>(classEndpoint)
+    editDialog.value?.close()
+  } catch (err) {
+    editError.value = err instanceof Error ? err.message : 'Không thể cập nhật lớp học.'
+  } finally {
+    savingClass.value = false
+  }
+}
 
 async function loadAll() {
-  if (!auth.loaded) await auth.fetchSession()
-  classroom.value = await apiRequest<ClassItem>(`/api/v1/classes/${encodeURIComponent(classPublicId)}`)
+  loadError.value = ''
+  try {
+    if (!auth.loaded) await auth.fetchSession()
+    classroom.value = await apiRequest<ClassItem>(classEndpoint)
+  } catch (err) {
+    loadError.value = err instanceof Error ? err.message : 'Không thể tải lớp học.'
+    return
+  }
   const [f, r, m, qa, cmts] = await Promise.all([
     apiRequest<FeedPost[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/feed`).catch(() => []),
     apiRequest<RoadmapPhase[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/roadmap`).catch(() => []),
@@ -104,6 +176,7 @@ async function loadAll() {
 }
 
 onMounted(loadAll)
+onUnmounted(() => clearTimeout(copyTimeout))
 
 async function submitPost() {
   if (!newPost.value.trim()) return
@@ -173,51 +246,101 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
 <template>
   <AppShell>
     <div class="space-y-6">
-      <div v-if="classroom" class="ec-banner-gradient flex flex-wrap items-center justify-between gap-3 rounded-2xl p-6">
+      <div v-if="loadError" class="space-y-2 rounded-2xl border border-slate-200 bg-white p-4">
+        <p role="alert" class="text-sm text-red-700">{{ loadError }}</p>
+        <button type="button" class="min-h-[44px] rounded-xl bg-blue-50 px-4 text-sm font-bold text-blue-700" @click="loadAll">Thử lại</button>
+      </div>
+      <p v-else-if="!classroom" role="status" class="text-sm text-slate-600">Đang tải lớp học…</p>
+      <template v-if="classroom">
+      <header v-if="isTeacher" class="teacher-class-banner relative flex min-h-[190px] flex-col justify-between gap-5 rounded-2xl p-5 text-white shadow-lg sm:min-h-[210px] sm:p-6 lg:min-h-[230px] lg:rounded-3xl lg:p-7">
+        <div class="relative flex flex-col justify-between gap-5 lg:flex-row lg:items-start">
+          <div class="min-w-0 space-y-3">
+            <div class="flex flex-wrap items-center gap-2 text-xs font-bold">
+              <span class="rounded-full bg-white/20 px-2.5 py-0.5">📖 {{ classroom.subject || 'Môn học' }}<template v-if="classroom.grade"> · {{ classroom.grade }}</template></span>
+              <span v-if="classroom.status === 'ARCHIVED'" class="rounded-full bg-amber-500 px-2.5 py-0.5 text-slate-950">Tạm dừng</span>
+            </div>
+            <h1 class="break-words text-xl font-extrabold tracking-tight text-white sm:text-2xl lg:text-[28px]">{{ classroom.name }}</h1>
+            <p v-if="teacherName" class="text-sm text-blue-100">Giáo viên: <strong class="text-white">{{ teacherName }}</strong></p>
+            <p v-if="classroom.description" class="line-clamp-2 whitespace-pre-line break-words text-xs leading-relaxed text-blue-100 sm:text-sm">{{ classroom.description }}</p>
+          </div>
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/20 bg-white/10 p-3 lg:w-44 lg:flex-col">
+            <div class="lg:text-center">
+              <span class="block text-[11px] font-bold uppercase tracking-wider text-blue-100">Mã lớp</span>
+              <span class="block select-all font-mono text-xl font-extrabold tracking-widest">{{ classroom.class_code }}</span>
+            </div>
+            <button type="button" class="min-h-[44px] rounded-xl bg-white/20 px-3.5 text-xs font-bold hover:bg-white/30 lg:w-full" @click="copyClassCode">
+              {{ copied === 'Đã chép' ? copied : 'Sao chép' }}
+            </button>
+            <span role="status" class="w-full text-xs text-blue-100 empty:hidden">{{ copied }}</span>
+          </div>
+        </div>
+        <div class="relative flex flex-wrap items-center justify-between gap-3 border-t border-white/20 pt-4 sm:pt-5">
+          <router-link to="/teacher/classes" class="inline-flex min-h-[44px] items-center text-sm font-bold text-white hover:underline">← Danh sách lớp</router-link>
+          <div v-if="canUpdate" class="flex flex-wrap gap-2.5">
+            <button type="button" class="min-h-[44px] rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800" @click="selectSection('manage')">Chia sẻ lớp học</button>
+            <button type="button" aria-haspopup="dialog" class="min-h-[44px] rounded-xl bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50" @click="openEdit">Cập nhật lớp</button>
+          </div>
+        </div>
+      </header>
+      <div v-else class="ec-banner-gradient flex flex-wrap items-center justify-between gap-3 rounded-2xl p-6">
         <div>
           <h1 class="text-xl font-extrabold text-slate-900 sm:text-2xl">{{ classroom.name }}</h1>
           <p class="mt-1 text-sm text-slate-600">
             Mã lớp: <strong class="font-mono text-blue-700">{{ classroom.class_code }}</strong> · Vai trò: {{ classroom.member_role }}
           </p>
         </div>
-        <router-link :to="isTeacher ? '/teacher/classes' : '/student/dashboard'" class="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700">
+        <router-link to="/student/dashboard" class="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700">
           ← Danh sách lớp
         </router-link>
       </div>
 
-      <div v-if="error" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ error }}</div>
+      <div v-if="error" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ error }}</div>
 
-      <div class="flex gap-2 overflow-x-auto pb-1">
-        <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'feed' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'feed'">
-          Bảng tin ({{ posts.length }})
+      <nav aria-label="Chuyên mục lớp học" class="flex items-start gap-1 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+        <div class="flex min-w-0 flex-1 gap-2 overflow-x-auto pb-1">
+          <button v-for="section in sections" :id="`class-section-${section.key}`" :key="section.key" type="button"
+            :aria-current="activeTab === section.key ? 'true' : undefined" class="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-sm font-bold"
+            :class="activeTab === section.key ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'"
+            @click="selectSection(section.key)">
+            {{ section.title }}
+            <span v-if="'count' in section" class="rounded-full px-2 py-0.5 text-[11px]" :class="activeTab === section.key ? 'bg-white/20' : 'bg-white'">{{ section.count }}</span>
+          </button>
+        </div>
+        <button type="button" aria-label="Tất cả chuyên mục" aria-haspopup="dialog" class="min-h-[44px] min-w-[44px] rounded-xl text-slate-600 hover:bg-slate-100 sm:hidden" @click="sectionsDialog?.showModal()">
+          <svg class="mx-auto h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" /></svg>
         </button>
-        <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'lessons' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'lessons'">
-          Bài giảng ({{ materials.lessons.length }})
-        </button>
-        <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'resources' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'resources'">
-          Tài liệu ({{ materials.resources.length }})
-        </button>
-        <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'quizzes' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'quizzes'">
-          Kiểm tra ({{ quizAssignments.length }})
-        </button>
-        <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'roadmap' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'roadmap'">
-          Lộ trình ({{ phases.length }})
-        </button>
-        <button type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'comments' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'comments'">
-          Nhận xét ({{ comments.length }})
-        </button>
-        <button v-if="isTeacher" type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'manage' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'manage'">
-          Thành viên &amp; Mời lớp ({{ members.length }})
-        </button>
-        <button v-if="isTeacher" type="button" class="min-h-[44px] shrink-0 rounded-xl px-4 text-sm font-semibold" :class="activeTab === 'gradebook' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'" @click="activeTab = 'gradebook'">
-          Bảng điểm
-        </button>
-      </div>
+      </nav>
+
+      <dialog ref="sectionsDialog" aria-labelledby="class-sections-title" class="class-detail-dialog max-h-[80dvh] max-w-sm rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
+        <h2 id="class-sections-title" class="mb-3 text-base font-bold text-slate-900">Tất cả chuyên mục</h2>
+        <div class="grid grid-cols-2 gap-2">
+          <button v-for="section in sections" :key="section.key" type="button" :aria-current="activeTab === section.key ? 'true' : undefined"
+            class="min-h-[44px] rounded-xl px-2 text-sm font-semibold" :class="activeTab === section.key ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'"
+            @click="selectSection(section.key)">{{ section.title }}</button>
+        </div>
+        <form method="dialog" class="mt-3 flex justify-end"><button class="min-h-[44px] px-3 text-sm font-bold text-slate-700">Đóng</button></form>
+      </dialog>
+
+      <dialog v-if="canUpdate" ref="editDialog" aria-labelledby="class-edit-title" class="class-detail-dialog max-h-[90dvh] max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl" @cancel="savingClass && $event.preventDefault()">
+        <h2 id="class-edit-title" class="mb-4 text-lg font-extrabold text-slate-900">Cập nhật lớp học</h2>
+        <form class="grid gap-3 sm:grid-cols-2" @submit.prevent="saveClass">
+          <label class="sm:col-span-2">Tên lớp<input v-model.trim="editForm.name" autofocus required minlength="2" maxlength="150" /></label>
+          <label>Môn học<input v-model.trim="editForm.subject" maxlength="100" /></label>
+          <label>Khối / Cấp<input v-model.trim="editForm.grade" maxlength="30" /></label>
+          <label class="sm:col-span-2">Năm học<input v-model.trim="editForm.school_year" maxlength="30" /></label>
+          <label class="sm:col-span-2">Mô tả<textarea v-model.trim="editForm.description" rows="3" /></label>
+          <p v-if="editError" role="alert" class="text-sm text-red-700 sm:col-span-2">{{ editError }}</p>
+          <div class="flex justify-end gap-2 sm:col-span-2">
+            <button type="button" :disabled="savingClass" class="min-h-[44px] rounded-xl border border-slate-200 px-4 text-sm font-bold text-slate-700" @click="editDialog?.close()">Hủy</button>
+            <button type="submit" :disabled="savingClass" class="min-h-[44px] rounded-xl bg-blue-600 px-4 text-sm font-bold text-white">{{ savingClass ? 'Đang lưu…' : 'Lưu thay đổi' }}</button>
+          </div>
+        </form>
+      </dialog>
 
       <!-- Feed -->
       <section v-if="activeTab === 'feed'" class="space-y-4">
         <form class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm" @submit.prevent="submitPost">
-          <textarea v-model="newPost" rows="3" placeholder="Đăng thông báo hoặc trao đổi với lớp..." class="w-full rounded-xl border border-slate-300 p-3 text-sm" />
+          <textarea v-model="newPost" rows="3" aria-label="Nội dung bảng tin" placeholder="Đăng thông báo hoặc trao đổi với lớp..." class="w-full rounded-xl border border-slate-300 p-3 text-sm" />
           <div class="mt-2 flex justify-end">
             <button type="submit" :disabled="posting" class="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700">
               {{ posting ? 'Đang đăng...' : 'Đăng bài' }}
@@ -355,6 +478,51 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
           </div>
         </div>
       </section>
+      </template>
     </div>
   </AppShell>
 </template>
+
+<style scoped>
+.teacher-class-banner {
+  background-image: linear-gradient(to right, #2563eb, #1d4ed8, #3730a3);
+}
+
+.teacher-class-banner::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(#fff 1px, transparent 1px) 0 0 / 16px 16px;
+  opacity: 0.1;
+  pointer-events: none;
+  content: '';
+}
+
+.class-detail-dialog {
+  width: calc(100% - 2rem);
+  margin: auto;
+}
+
+.class-detail-dialog::backdrop {
+  background: rgb(15 23 42 / 55%);
+}
+
+.class-detail-dialog label {
+  display: block;
+  color: #475569;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.class-detail-dialog input,
+.class-detail-dialog textarea {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.75rem;
+  color: #0f172a;
+}
+</style>

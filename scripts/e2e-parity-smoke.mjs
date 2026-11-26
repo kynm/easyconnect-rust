@@ -106,7 +106,7 @@ try {
   await student.click('form button[type=submit]')
   await student.waitForFunction(() => document.body.innerText.includes('Vui lòng chờ giáo viên duyệt'))
   await teacher.goto(`${origin}/teacher/classes/${classroom.public_id}`)
-  await teacher.locator('button ::-p-text(Thành viên & Mời lớp)').click()
+  await teacher.locator('#class-section-manage').click()
   const approving = teacher.waitForResponse((response) =>
     new URL(response.url()).pathname.endsWith('/approve') && response.request().method() === 'POST')
   await teacher.locator('button ::-p-text(Duyệt)').click()
@@ -160,7 +160,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   }
   await teacher.goto(`${origin}/teacher/classes/${classroom.public_id}`)
-  await teacher.locator('button ::-p-text(Bảng điểm)').click()
+  await teacher.locator('#class-section-gradebook').click()
   await teacher.waitForFunction(() => document.querySelector('table')?.innerText.includes('8.50'))
   assert.equal(await teacher.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   assert.deepEqual(failures, [])
