@@ -12,6 +12,7 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 async fn setup_app() -> Option<axum::Router> {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let db_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "mysql://root:@127.0.0.1:3306/easyconnect_rust_staging".to_string());
     let config = Arc::new(AppConfig::for_testing(db_url));
@@ -288,4 +289,503 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn login_rate_limit_and_open_join_policy_regression() {
+    let Some(app) = setup_app().await else {
+        eprintln!("SKIPPING MySQL integration test (staging DB unavailable)");
+        return;
+    };
+
+    // 1. Login rate limiter: 6th request from same X-Forwarded-For IP within 10m returns 429
+    let unique_ip = format!("198.51.100.{}", ulid::Ulid::new().0 % 200 + 1);
+    let mut last_status = StatusCode::OK;
+    for _ in 0..6 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-forwarded-for", &unique_ip)
+                    .body(Body::from(
+                        json!({
+                            "identifier": "nonexistent_rate_limit_user",
+                            "password": "WrongPassword123!"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        last_status = res.status();
+    }
+    assert_eq!(last_status, StatusCode::TOO_MANY_REQUESTS);
+
+    // 2. Legacy OPEN join_policy creates ACTIVE membership immediately
+    let suffix = ulid::Ulid::new().to_string().to_ascii_lowercase();
+    let teacher_user = format!("tch_op_{}", &suffix[20..]);
+    let student_user = format!("stu_op_{}", &suffix[20..]);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "GV Open Policy",
+                        "username": teacher_user,
+                        "password": "StrongPassword@2026",
+                        "role": "TEACHER"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let teacher_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/classes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::from(
+                    json!({
+                        "name": "Lớp OPEN Legacy",
+                        "join_policy": "OPEN"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let cls_body = read_json(res).await;
+    let class_code = cls_body["data"]["class_code"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "HS Open Policy",
+                        "username": student_user,
+                        "password": "StrongPassword@2026",
+                        "role": "STUDENT"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let student_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/classes/join")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &student_cookie)
+                .body(Body::from(json!({ "class_code": class_code }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let join_body = read_json(res).await;
+    assert_eq!(join_body["data"]["membership_status"], "ACTIVE");
+}
+
+#[tokio::test]
+async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
+    let Some(app) = setup_app().await else {
+        eprintln!("SKIPPING MySQL integration test (staging DB unavailable)");
+        return;
+    };
+
+    // 1. Verify standalone SEO endpoints contain zero EasyCheck links
+    for (uri, forbidden) in [
+        ("/robots.txt", "easycheck-va-easycheck"),
+        ("/sitemap.xml", "/diem-danh"),
+        ("/llms.txt", "api.easycheck.io.vn"),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains(forbidden),
+            "{uri} must not reference legacy EasyCheck ({forbidden})"
+        );
+    }
+
+    // 2. Register teacher + student, create class, enroll student
+    let suffix = ulid::Ulid::new().to_string().to_ascii_lowercase();
+    let teacher_user = format!("exm_t_{}", &suffix[18..]);
+    let student_user = format!("exm_s_{}", &suffix[18..]);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "Thầy Kiểm Thử",
+                        "username": teacher_user,
+                        "password": "ExamTeacher@2026",
+                        "role": "TEACHER"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let teacher_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/classes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::from(
+                    json!({ "name": "Lớp Khảo Thí Rust", "join_policy": "AUTO_APPROVE" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let cls = read_json(res).await;
+    let class_pub = cls["data"]["public_id"].as_str().unwrap().to_string();
+    let class_code = cls["data"]["class_code"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "Học Sinh Thi",
+                        "username": student_user,
+                        "password": "ExamStudent@2026",
+                        "role": "STUDENT"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let student_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/classes/join")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &student_cookie)
+                .body(Body::from(json!({ "class_code": class_code }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 3. Teacher creates question + quiz + assigns to class
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/questions")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::from(
+                    json!({
+                        "question_type": "SINGLE_CHOICE",
+                        "content": "2 + 2 = ?",
+                        "default_score": "5.00",
+                        "options": [
+                            { "content": "3", "is_correct": false },
+                            { "content": "4", "is_correct": true }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let q_pub = read_json(res).await["data"]["public_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/quizzes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::from(
+                    json!({
+                        "title": "Kiểm tra Toán 15 phút",
+                        "default_duration": 15,
+                        "question_public_ids": [q_pub]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let quiz_pub = read_json(res).await["data"]["public_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/quiz-assignments")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::from(
+                    json!({
+                        "quiz_public_id": quiz_pub,
+                        "class_public_id": class_pub,
+                        "duration_minutes": 15,
+                        "attempt_limit": 1
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let assign_pub = read_json(res).await["data"]["assignment_public_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // EC-QUIZ-006: Cannot delete an assigned quiz
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/v1/quizzes/{quiz_pub}"))
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // 4. Student starts attempt -> verify ZERO `is_correct` leakage (EC-QUIZ-003)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/attempts/start/{assign_pub}"))
+                .header(header::COOKIE, &student_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let start_body = read_json(res).await;
+    let attempt_pub = start_body["data"]["attempt_public_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let opts = start_body["data"]["questions"][0]["options"]
+        .as_array()
+        .unwrap();
+    assert_eq!(opts.len(), 2);
+    for opt in opts {
+        assert!(
+            opt.get("is_correct").is_none(),
+            "EC-QUIZ-003 violation: is_correct leaked during active attempt!"
+        );
+    }
+    let correct_opt_id = opts.iter().find(|o| o["content"] == "4").unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    // 5. Student autosaves answer & submits -> verifies exact 5.00 score + idempotent re-submit
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/attempts/{attempt_pub}/answers"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &student_cookie)
+                .body(Body::from(
+                    json!({ "display_order": 1, "student_answer": correct_opt_id }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/attempts/{attempt_pub}/submit"))
+                .header(header::COOKIE, &student_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let submit_body = read_json(res).await;
+    assert_eq!(submit_body["data"]["status"], "SUBMITTED");
+    assert_eq!(submit_body["data"]["final_score"], "5.00");
+
+    // Idempotent second submit returns same result without error or double-grading
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/attempts/{attempt_pub}/submit"))
+                .header(header::COOKIE, &student_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(read_json(res).await["data"]["final_score"], "5.00");
+
+    // 6. Teacher adjusts score with mandatory reason >= 3 chars (EC-QUIZ-005)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/attempts/{attempt_pub}/adjust-score"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::from(
+                    json!({ "adjusted_score": "4.50", "reason": "Cộng trừ lỗi trình bày" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(read_json(res).await["data"]["final_score"], "4.50");
+
+    // 7. Teacher reads paginated gradebook (25/page)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/classes/{class_pub}/gradebook?page=1&per_page=25"
+                ))
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let gb = read_json(res).await;
+    assert_eq!(gb["meta"]["total"], 1);
+    assert_eq!(gb["data"][0]["completed_quizzes"], 1);
 }

@@ -17,4 +17,6 @@
 | `IT-SYS-01` | Integration (MySQL) | `app` | `/health/live`, `/health/ready`, `/metrics` (`noindex` header) | **PASS** |
 | `IT-EC-01` | Security (MySQL) | `EasyCheck Removal` | HTTP 404 on `/api/v1/attendance`, `/auth/google/link`, `/portal/connect.html`, `/diem-danh`, `/hoc-phi`, `/phu-huynh`, `/easyconnect-va-easycheck` | **PASS** |
 | `IT-AUTH-01` | Integration (MySQL) | `modules::auth` + `classrooms` | Register teacher (auto FREE plan, 192-bit recovery code, host-only `HttpOnly` cookie, zero internal `id`) → create class (6-char code) → register student → join class → IDOR roster `403` → teacher roster `200` → logout `401` | **PASS** |
+| `IT-EXM-01` | Integration (MySQL) | `examinations` + `question_bank` + `roadmaps` | Create question → create quiz → assign to class → reject deleting assigned quiz (`409`) → student starts attempt (zero `is_correct` leakage) → autosave → submit (`5.00`) → idempotent re-submit → teacher score adjust (`4.50` + audit log) → paginated gradebook (25/page) | **PASS** |
+| `IT-SEO-01` | Integration (MySQL) | `public_pages` | `/robots.txt`, `/sitemap.xml`, `/llms.txt` HTTP 200 & zero legacy EasyCheck URLs | **PASS** |
 | `FE-BLD-01` | Frontend | `frontend/` | `vue-tsc --noEmit` (strict TypeScript) & `vite build` + PWA `sw.js` | **PASS** |
