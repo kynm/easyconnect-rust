@@ -6,6 +6,7 @@ frontend/dist
 .env.production
 *.log
 *.sql
+!backend/migrations/*.sql
 *.dump
 *.bak
 .DS_Store
