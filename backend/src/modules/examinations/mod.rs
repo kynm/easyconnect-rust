@@ -15,11 +15,16 @@ use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use utoipa::ToSchema;
 
+pub mod extra;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/quizzes", get(list_quizzes).post(create_quiz))
         .route("/api/v1/quizzes/{public_id}", delete(delete_quiz))
-        .route("/api/v1/quiz-assignments", post(assign_quiz))
+        .route(
+            "/api/v1/quiz-assignments",
+            get(extra::list_quiz_assignments).post(assign_quiz),
+        )
         .route(
             "/api/v1/attempts/start/{assignment_public_id}",
             post(start_attempt),
@@ -36,6 +41,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/attempts/{attempt_public_id}/adjust-score",
             post(adjust_attempt_score),
         )
+        .merge(extra::extra_router())
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]

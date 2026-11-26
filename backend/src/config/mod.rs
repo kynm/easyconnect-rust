@@ -25,6 +25,9 @@ pub struct AppConfig {
     pub google_drive_enabled: bool,
     pub google_drive_required_local: bool,
     pub frontend_dist_dir: String,
+    pub storage_dir: String,
+    pub web_push_public_key: Option<String>,
+    pub web_push_private_key: Option<String>,
 }
 
 impl AppConfig {
@@ -102,6 +105,9 @@ impl AppConfig {
                 "false",
             )),
             frontend_dist_dir: env_or("FRONTEND_DIST_DIR", "frontend/dist"),
+            storage_dir: env_or("STORAGE_DIR", "storage/app"),
+            web_push_public_key: env_opt("VAPID_PUBLIC_KEY"),
+            web_push_private_key: env_opt("VAPID_PRIVATE_KEY"),
         })
     }
 
@@ -140,6 +146,9 @@ impl AppConfig {
             google_drive_enabled: false,
             google_drive_required_local: false,
             frontend_dist_dir: "frontend/dist".to_string(),
+            storage_dir: "storage/app".to_string(),
+            web_push_public_key: None,
+            web_push_private_key: None,
         }
     }
 

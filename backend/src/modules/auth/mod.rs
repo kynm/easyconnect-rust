@@ -18,6 +18,8 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 use validator::Validate;
 
+pub mod security_profile;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/auth/login", post(login))
@@ -31,6 +33,7 @@ pub fn router() -> Router<AppState> {
             post(switch_workspace),
         )
         .route("/api/v1/workspaces/{public_id}/role", post(switch_role))
+        .merge(security_profile::security_router())
 }
 
 #[derive(Debug, Clone)]
@@ -845,4 +848,66 @@ fn to_user_dto(auth: &AuthContext) -> AuthUserDto {
         active_workspace_role: auth.active_workspace_role.clone(),
         is_admin: auth.is_admin(),
     }
+}
+
+pub(crate) fn issue_recovery_code() -> (String, String) {
+    let mut rec_bytes = [0u8; 24];
+    rand::rngs::OsRng.fill_bytes(&mut rec_bytes);
+    let plain = hex::encode(rec_bytes).to_ascii_uppercase();
+    let hash = hex::encode(Sha256::digest(plain.as_bytes()));
+    (plain, hash)
+}
+
+pub(crate) async fn create_session_and_cookie(
+    state: &AppState,
+    user_id: u64,
+    ua: Option<&str>,
+) -> AppResult<(Cookie<'static>, LoginResponse)> {
+    let sid = generate_hex_32();
+    let csrf_token = generate_hex_32();
+    let now = Utc::now().naive_utc();
+    let expires_at = now + Duration::minutes(state.config.session_lifetime_minutes);
+    let auth_ctx = build_auth_context(state, user_id, Some(sid.clone()), None, None).await?;
+
+    sqlx::query(
+        "INSERT INTO ec_sessions (id, user_id, active_workspace_public_id, active_workspace_role, csrf_token, user_agent, expires_at, last_activity_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&sid)
+    .bind(user_id)
+    .bind(&auth_ctx.active_workspace_public_id)
+    .bind(&auth_ctx.active_workspace_role)
+    .bind(&csrf_token)
+    .bind(ua)
+    .bind(expires_at)
+    .bind(now)
+    .bind(now)
+    .execute(&state.db)
+    .await?;
+
+    sqlx::query("UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = ?")
+        .bind(user_id)
+        .execute(&state.db)
+        .await?;
+
+    let cookie = build_session_cookie(state, sid);
+    let dto = to_user_dto(&auth_ctx);
+    Ok((
+        cookie,
+        LoginResponse {
+            user: dto,
+            csrf_token,
+        },
+    ))
+}
+
+pub(crate) async fn new_session_owner(
+    state: &AppState,
+    user_id: u64,
+    session_id: Option<String>,
+    ws_pub: Option<String>,
+    ws_role: Option<String>,
+) -> AppResult<((), AuthUserDto)> {
+    let updated = build_auth_context(state, user_id, session_id, ws_pub, ws_role).await?;
+    Ok(((), to_user_dto(&updated)))
 }

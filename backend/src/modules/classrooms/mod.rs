@@ -13,12 +13,15 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 use validator::Validate;
 
+pub mod extra;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/classes", get(list_classes).post(create_class))
         .route("/api/v1/classes/join", post(join_class))
         .route("/api/v1/classes/{public_id}", get(show_class))
         .route("/api/v1/classes/{public_id}/members", get(list_members))
+        .merge(extra::extra_router())
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]

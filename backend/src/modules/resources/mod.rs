@@ -11,6 +11,8 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 use validator::Validate;
 
+pub mod storage;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/lessons", get(list_lessons).post(create_lesson))
@@ -18,6 +20,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/classes/{class_public_id}/feed",
             get(list_class_feed).post(create_class_post),
         )
+        .merge(storage::storage_router())
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]

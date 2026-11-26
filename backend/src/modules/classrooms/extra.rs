@@ -1,0 +1,820 @@
+use crate::app::AppState;
+use crate::error::{AppError, AppResult};
+use crate::modules::auth::AuthContext;
+use crate::security::audit::record_audit;
+use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
+use axum::extract::{Path, State};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use chrono::{Duration, NaiveDate, Utc};
+use rand::RngCore;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::FromRow;
+
+pub fn extra_router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/classes/{public_id}", patch(update_class))
+        .route("/api/v1/classes/{public_id}/archive", post(archive_class))
+        .route(
+            "/api/v1/classes/{public_id}/unarchive",
+            post(unarchive_class),
+        )
+        .route("/api/v1/classes/{public_id}/invite", get(get_invitation))
+        .route(
+            "/api/v1/classes/{public_id}/invite/regenerate",
+            post(regenerate_invitation),
+        )
+        .route(
+            "/api/v1/classes/{public_id}/join-requests",
+            get(list_join_requests),
+        )
+        .route(
+            "/api/v1/classes/{public_id}/join-requests/{req_pub}/approve",
+            post(approve_join_request),
+        )
+        .route(
+            "/api/v1/classes/{public_id}/join-requests/{req_pub}/reject",
+            post(reject_join_request),
+        )
+        .route(
+            "/api/v1/classes/{public_id}/comments",
+            get(list_student_comments).post(create_student_comment),
+        )
+        .route(
+            "/api/v1/classes/{public_id}/learning-summary",
+            get(class_learning_summary),
+        )
+        .route("/api/v1/dashboard", get(unified_dashboard))
+        .route("/api/v1/learning/results", get(learning_results_overview))
+        .route(
+            "/api/v1/learning/results/{class_public_id}",
+            get(learning_results_by_class),
+        )
+}
+
+async fn ensure_teacher_owns_or_staff(
+    db: &sqlx::MySqlPool,
+    user_id: u64,
+    public_id: &str,
+) -> AppResult<u64> {
+    if !is_valid_public_id(public_id) {
+        return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
+    }
+    sqlx::query_scalar::<_, u64>(
+        "SELECT c.id FROM classes c
+         LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
+         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL) LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(public_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| AppError::Forbidden("Bạn không có quyền quản lý lớp học này.".to_string()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateClassRequest {
+    pub name: Option<String>,
+    pub subject: Option<String>,
+    pub grade: Option<String>,
+    pub school_year: Option<String>,
+    pub description: Option<String>,
+    pub join_policy: Option<String>,
+    pub allow_student_posts: Option<bool>,
+    pub public_roadmap: Option<bool>,
+}
+
+pub async fn update_class(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+    Json(payload): Json<UpdateClassRequest>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+
+    if let Some(ref n) = payload.name
+        && (n.trim().len() < 2 || n.trim().len() > 150)
+    {
+        return Err(AppError::Validation(
+            "Tên lớp phải từ 2 đến 150 ký tự.".to_string(),
+        ));
+    }
+
+    sqlx::query(
+        "UPDATE classes
+         SET name = COALESCE(?, name),
+             subject = COALESCE(?, subject),
+             grade = COALESCE(?, grade),
+             school_year = COALESCE(?, school_year),
+             description = COALESCE(?, description),
+             join_policy = COALESCE(?, join_policy),
+             allow_student_posts = COALESCE(?, allow_student_posts),
+             public_roadmap = COALESCE(?, public_roadmap),
+             updated_at = NOW()
+         WHERE id = ?",
+    )
+    .bind(payload.name.as_deref().map(str::trim))
+    .bind(payload.subject.as_deref().map(str::trim))
+    .bind(payload.grade.as_deref().map(str::trim))
+    .bind(payload.school_year.as_deref().map(str::trim))
+    .bind(payload.description.as_deref())
+    .bind(
+        payload
+            .join_policy
+            .as_deref()
+            .map(|s| s.trim().to_ascii_uppercase()),
+    )
+    .bind(payload.allow_student_posts.map(i8::from))
+    .bind(payload.public_roadmap.map(i8::from))
+    .bind(class_id)
+    .execute(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(
+        json!({ "updated": true, "public_id": public_id }),
+    )))
+}
+
+pub async fn archive_class(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+
+    sqlx::query("UPDATE classes SET status = 'ARCHIVED', updated_at = NOW() WHERE id = ?")
+        .bind(class_id)
+        .execute(&state.db)
+        .await?;
+
+    Ok(Json(ApiResponse::ok(json!({ "status": "ARCHIVED" }))))
+}
+
+pub async fn unarchive_class(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+
+    let mut tx = state.db.begin().await?;
+    let _locked: Option<u64> = sqlx::query_scalar("SELECT id FROM users WHERE id = ? FOR UPDATE")
+        .bind(auth.user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+    let max_classes: Option<u32> = sqlx::query_scalar(
+        "SELECT p.max_active_classes
+         FROM easyconnect_subscriptions s
+         JOIN easyconnect_packages p ON p.id = s.package_id
+         WHERE s.user_id = ? AND s.status = 'ACTIVE'
+         ORDER BY s.id DESC LIMIT 1",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    let max_limit = max_classes.unwrap_or(2);
+
+    let active_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM classes WHERE owner_teacher_id = ? AND status = 'ACTIVE'",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if (active_count as u32) >= max_limit {
+        return Err(AppError::Forbidden(format!(
+            "Đã đạt giới hạn {max_limit} lớp đang hoạt động theo gói hiện tại (EC-CLASS-002)."
+        )));
+    }
+
+    sqlx::query("UPDATE classes SET status = 'ACTIVE', updated_at = NOW() WHERE id = ?")
+        .bind(class_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    Ok(Json(ApiResponse::ok(json!({ "status": "ACTIVE" }))))
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct InvitationDto {
+    pub public_id: String,
+    pub token: Option<String>,
+    pub approval_mode: String,
+    pub is_active: i8,
+    pub max_members: Option<u32>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub async fn get_invitation(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+
+    let inv = sqlx::query_as::<_, InvitationDto>(
+        "SELECT public_id, token, approval_mode, is_active, max_members, expires_at
+         FROM class_invitations WHERE class_id = ? AND is_active = 1
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(class_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(json!({ "invitation": inv }))))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RegenerateInviteRequest {
+    pub approval_mode: Option<String>,
+    pub max_members: Option<u32>,
+    pub expires_days: Option<i64>,
+}
+
+pub async fn regenerate_invitation(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+    Json(payload): Json<RegenerateInviteRequest>,
+) -> AppResult<Json<ApiResponse<InvitationDto>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+
+    let mut raw_bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut raw_bytes);
+    let plain_token = hex::encode(raw_bytes);
+    let token_hash = hex::encode(Sha256::digest(plain_token.as_bytes()));
+    let inv_pub = new_public_id();
+
+    let approval_mode = payload
+        .approval_mode
+        .as_deref()
+        .unwrap_or("MANUAL")
+        .trim()
+        .to_ascii_uppercase();
+    let expires_at = payload
+        .expires_days
+        .filter(|&d| d > 0 && d <= 365)
+        .map(|d| Utc::now() + Duration::days(d));
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "UPDATE class_invitations SET is_active = 0, updated_at = NOW() WHERE class_id = ?",
+    )
+    .bind(class_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO class_invitations (public_id, class_id, token_hash, token, is_active, approval_mode, expires_at, max_members, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 1, ?, ?, ?, NOW(), NOW())",
+    )
+    .bind(&inv_pub)
+    .bind(class_id)
+    .bind(&token_hash)
+    .bind(&plain_token)
+    .bind(&approval_mode)
+    .bind(expires_at)
+    .bind(payload.max_members)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(ApiResponse::ok(InvitationDto {
+        public_id: inv_pub,
+        token: Some(plain_token),
+        approval_mode,
+        is_active: 1,
+        max_members: payload.max_members,
+        expires_at,
+    })))
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct JoinRequestDto {
+    pub public_id: String,
+    pub user_public_id: String,
+    pub user_name: String,
+    pub user_email: Option<String>,
+    pub status: String,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub async fn list_join_requests(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<Vec<JoinRequestDto>>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+
+    let rows = sqlx::query_as::<_, JoinRequestDto>(
+        "SELECT cjr.public_id, u.public_id AS user_public_id, u.name AS user_name, u.email AS user_email,
+                cjr.status, cjr.created_at
+         FROM class_join_requests cjr
+         JOIN users u ON u.id = cjr.user_id
+         WHERE cjr.class_id = ?
+         ORDER BY FIELD(cjr.status, 'PENDING', 'APPROVED', 'REJECTED'), cjr.created_at DESC",
+    )
+    .bind(class_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(rows)))
+}
+
+pub async fn approve_join_request(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class_pub, req_pub)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &class_pub).await?;
+    if !is_valid_public_id(&req_pub) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy yêu cầu tham gia.".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    #[derive(FromRow)]
+    struct ReqRow {
+        id: u64,
+        user_id: u64,
+        status: String,
+    }
+    let req = sqlx::query_as::<_, ReqRow>(
+        "SELECT id, user_id, status FROM class_join_requests WHERE public_id = ? AND class_id = ? FOR UPDATE",
+    )
+    .bind(&req_pub)
+    .bind(class_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy yêu cầu tham gia.".to_string()))?;
+
+    if !req.status.eq_ignore_ascii_case("PENDING") {
+        return Err(AppError::Conflict(
+            "Yêu cầu đã được xử lý trước đó.".to_string(),
+        ));
+    }
+
+    sqlx::query(
+        "UPDATE class_join_requests SET status = 'APPROVED', reviewed_by = ?, reviewed_at = NOW(), updated_at = NOW() WHERE id = ?",
+    )
+    .bind(auth.user_id)
+    .bind(req.id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO class_members (class_id, user_id, role, status, joined_at, created_at, updated_at)
+         VALUES (?, ?, 'STUDENT', 'ACTIVE', NOW(), NOW(), NOW())
+         ON DUPLICATE KEY UPDATE status = 'ACTIVE', joined_at = COALESCE(joined_at, NOW()), updated_at = NOW()",
+    )
+    .bind(class_id)
+    .bind(req.user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(ApiResponse::ok(json!({ "approved": true }))))
+}
+
+pub async fn reject_join_request(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class_pub, req_pub)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &class_pub).await?;
+    if !is_valid_public_id(&req_pub) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy yêu cầu tham gia.".to_string(),
+        ));
+    }
+
+    let affected = sqlx::query(
+        "UPDATE class_join_requests
+         SET status = 'REJECTED', reviewed_by = ?, reviewed_at = NOW(), updated_at = NOW()
+         WHERE public_id = ? AND class_id = ? AND status = 'PENDING'",
+    )
+    .bind(auth.user_id)
+    .bind(&req_pub)
+    .bind(class_id)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+
+    if affected == 0 {
+        return Err(AppError::Conflict(
+            "Yêu cầu không tồn tại hoặc đã được xử lý.".to_string(),
+        ));
+    }
+    Ok(Json(ApiResponse::ok(json!({ "rejected": true }))))
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct StudentCommentDto {
+    pub public_id: String,
+    pub student_public_id: String,
+    pub student_name: String,
+    pub teacher_name: String,
+    pub period_type: String,
+    pub period_key: String,
+    pub title: Option<String>,
+    pub comment_date: Option<NaiveDate>,
+    pub comment: Option<String>,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub async fn list_student_comments(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class_pub): Path<String>,
+) -> AppResult<Json<ApiResponse<Vec<StudentCommentDto>>>> {
+    if !is_valid_public_id(&class_pub) {
+        return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
+    }
+
+    let is_teacher_staff: Option<u64> = sqlx::query_scalar(
+        "SELECT c.id FROM classes c
+         LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
+         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL) LIMIT 1",
+    )
+    .bind(auth.user_id)
+    .bind(&class_pub)
+    .bind(auth.user_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let rows = if let Some(cid) = is_teacher_staff {
+        sqlx::query_as::<_, StudentCommentDto>(
+            "SELECT sc.public_id, s.public_id AS student_public_id, s.name AS student_name, t.name AS teacher_name,
+                    sc.period_type, sc.period_key, sc.title, sc.comment_date, sc.comment, sc.created_at
+             FROM student_comments sc
+             JOIN users s ON s.id = sc.student_id
+             JOIN users t ON t.id = sc.teacher_id
+             WHERE sc.class_id = ?
+             ORDER BY sc.comment_date DESC, sc.created_at DESC LIMIT 200",
+        )
+        .bind(cid)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        let cid: u64 = sqlx::query_scalar(
+            "SELECT c.id FROM classes c
+             JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE'
+             WHERE c.public_id = ? LIMIT 1",
+        )
+        .bind(auth.user_id)
+        .bind(&class_pub)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::Forbidden("Bạn không thuộc lớp học này.".to_string()))?;
+
+        sqlx::query_as::<_, StudentCommentDto>(
+            "SELECT sc.public_id, s.public_id AS student_public_id, s.name AS student_name, t.name AS teacher_name,
+                    sc.period_type, sc.period_key, sc.title, sc.comment_date, sc.comment, sc.created_at
+             FROM student_comments sc
+             JOIN users s ON s.id = sc.student_id
+             JOIN users t ON t.id = sc.teacher_id
+             WHERE sc.class_id = ? AND sc.student_id = ?
+             ORDER BY sc.comment_date DESC, sc.created_at DESC LIMIT 100",
+        )
+        .bind(cid)
+        .bind(auth.user_id)
+        .fetch_all(&state.db)
+        .await?
+    };
+
+    Ok(Json(ApiResponse::ok(rows)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateStudentCommentRequest {
+    pub student_public_id: String,
+    pub period_type: Option<String>,
+    pub period_key: Option<String>,
+    pub title: Option<String>,
+    pub comment_date: Option<NaiveDate>,
+    pub comment: String,
+}
+
+pub async fn create_student_comment(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class_pub): Path<String>,
+    Json(payload): Json<CreateStudentCommentRequest>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &class_pub).await?;
+    if !is_valid_public_id(&payload.student_public_id) || payload.comment.trim().is_empty() {
+        return Err(AppError::Validation(
+            "Thiếu học sinh hoặc nội dung nhận xét.".to_string(),
+        ));
+    }
+
+    let student_id: u64 = sqlx::query_scalar(
+        "SELECT u.id FROM users u
+         JOIN class_members cm ON cm.user_id = u.id AND cm.class_id = ? AND cm.status = 'ACTIVE'
+         WHERE u.public_id = ? LIMIT 1",
+    )
+    .bind(class_id)
+    .bind(&payload.student_public_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy học sinh trong lớp.".to_string()))?;
+
+    let c_pub = new_public_id();
+    let p_type = payload
+        .period_type
+        .as_deref()
+        .unwrap_or("MONTHLY")
+        .to_ascii_uppercase();
+    let p_key = payload
+        .period_key
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| Utc::now().format("%Y-%m").to_string());
+
+    sqlx::query(
+        "INSERT INTO student_comments (public_id, class_id, student_id, teacher_id, period_type, period_key, title, comment_date, comment, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
+    )
+    .bind(&c_pub)
+    .bind(class_id)
+    .bind(student_id)
+    .bind(auth.user_id)
+    .bind(&p_type)
+    .bind(&p_key)
+    .bind(payload.title.as_deref())
+    .bind(payload.comment_date)
+    .bind(payload.comment.trim())
+    .execute(&state.db)
+    .await?;
+
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "STUDENT_COMMENT_CREATED",
+        Some("StudentComment"),
+        None,
+        json!({ "class_public_id": class_pub, "student_public_id": payload.student_public_id }),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(ApiResponse::ok(json!({ "public_id": c_pub }))))
+}
+
+pub async fn class_learning_summary(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class_pub): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &class_pub).await?;
+
+    #[derive(Serialize, FromRow)]
+    struct StudentScoreSummary {
+        user_public_id: String,
+        student_name: String,
+        attempts_count: i64,
+        avg_quiz_score: Option<Decimal>,
+        submissions_count: i64,
+        avg_assignment_score: Option<Decimal>,
+    }
+
+    let rows = sqlx::query_as::<_, StudentScoreSummary>(
+        "SELECT u.public_id AS user_public_id, u.name AS student_name,
+                COALESCE(qstat.cnt, 0) AS attempts_count,
+                qstat.avg_score AS avg_quiz_score,
+                COALESCE(astat.cnt, 0) AS submissions_count,
+                astat.avg_score AS avg_assignment_score
+         FROM class_members cm
+         JOIN users u ON u.id = cm.user_id
+         LEFT JOIN (
+             SELECT qa.student_id, COUNT(*) AS cnt, AVG(qa.final_score) AS avg_score
+             FROM quiz_attempts qa
+             JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
+             WHERE qas.class_id = ? AND qa.status IN ('SUBMITTED', 'GRADED', 'EXPIRED_SUBMITTED')
+             GROUP BY qa.student_id
+         ) qstat ON qstat.student_id = cm.user_id
+         LEFT JOIN (
+             SELECT s.student_id, COUNT(*) AS cnt, AVG(s.score) AS avg_score
+             FROM submissions s
+             JOIN assignment_publications ap ON ap.id = s.assignment_publication_id
+             WHERE ap.class_id = ? AND s.deleted_at IS NULL
+             GROUP BY s.student_id
+         ) astat ON astat.student_id = cm.user_id
+         WHERE cm.class_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE'
+         ORDER BY u.name ASC",
+    )
+    .bind(class_id)
+    .bind(class_id)
+    .bind(class_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(json!({ "students": rows }))))
+}
+
+pub async fn unified_dashboard(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    let role = auth
+        .active_workspace_role
+        .as_deref()
+        .unwrap_or("student")
+        .to_ascii_lowercase();
+
+    if role == "teacher" {
+        let active_classes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM classes WHERE owner_teacher_id = ? AND status = 'ACTIVE'",
+        )
+        .bind(auth.user_id)
+        .fetch_one(&state.db)
+        .await?;
+        let total_quizzes: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM quizzes WHERE owner_teacher_id = ?")
+                .bind(auth.user_id)
+                .fetch_one(&state.db)
+                .await?;
+        let total_assignments: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM assignments WHERE owner_teacher_id = ?")
+                .bind(auth.user_id)
+                .fetch_one(&state.db)
+                .await?;
+        let pending_join_requests: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM class_join_requests cjr
+             JOIN classes c ON c.id = cjr.class_id
+             WHERE c.owner_teacher_id = ? AND cjr.status = 'PENDING'",
+        )
+        .bind(auth.user_id)
+        .fetch_one(&state.db)
+        .await?;
+
+        return Ok(Json(ApiResponse::ok(json!({
+            "role": "teacher",
+            "standalone": true,
+            "stats": {
+                "active_classes": active_classes,
+                "total_quizzes": total_quizzes,
+                "total_assignments": total_assignments,
+                "pending_join_requests": pending_join_requests
+            }
+        }))));
+    }
+
+    let enrolled_classes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM class_members cm JOIN classes c ON c.id = cm.class_id
+         WHERE cm.user_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE' AND c.status = 'ACTIVE'",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&state.db)
+    .await?;
+    let completed_quizzes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM quiz_attempts WHERE student_id = ? AND status IN ('SUBMITTED', 'GRADED', 'EXPIRED_SUBMITTED')",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&state.db)
+    .await?;
+    let submitted_assignments: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM submissions WHERE student_id = ? AND deleted_at IS NULL",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(json!({
+        "role": "student",
+        "standalone": true,
+        "stats": {
+            "enrolled_classes": enrolled_classes,
+            "completed_quizzes": completed_quizzes,
+            "submitted_assignments": submitted_assignments
+        }
+    }))))
+}
+
+pub async fn learning_results_overview(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    #[derive(Serialize, FromRow)]
+    struct QuizAttemptSummaryRow {
+        attempt_public_id: String,
+        quiz_title: String,
+        class_public_id: String,
+        class_name: String,
+        status: String,
+        final_score: Decimal,
+        submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+    }
+
+    let attempts = sqlx::query_as::<_, QuizAttemptSummaryRow>(
+        "SELECT qa.public_id AS attempt_public_id, q.title AS quiz_title,
+                c.public_id AS class_public_id, c.name AS class_name,
+                qa.status, qa.final_score, qa.submitted_at
+         FROM quiz_attempts qa
+         JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
+         JOIN quizzes q ON q.id = qas.quiz_id
+         JOIN classes c ON c.id = qas.class_id
+         WHERE qa.student_id = ?
+         ORDER BY qa.created_at DESC LIMIT 100",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    #[derive(Serialize, FromRow)]
+    struct SubmissionSummaryRow {
+        submission_public_id: String,
+        assignment_title: String,
+        class_public_id: String,
+        class_name: String,
+        status: String,
+        score: Option<Decimal>,
+        feedback: Option<String>,
+        submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+    }
+
+    let submissions = sqlx::query_as::<_, SubmissionSummaryRow>(
+        "SELECT s.public_id AS submission_public_id, a.title AS assignment_title,
+                c.public_id AS class_public_id, c.name AS class_name,
+                s.status, s.score, s.feedback, s.submitted_at
+         FROM submissions s
+         JOIN assignment_publications ap ON ap.id = s.assignment_publication_id
+         JOIN assignments a ON a.id = ap.assignment_id
+         JOIN classes c ON c.id = ap.class_id
+         WHERE s.student_id = ? AND s.deleted_at IS NULL
+         ORDER BY s.created_at DESC LIMIT 100",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(json!({
+        "quiz_attempts": attempts,
+        "assignment_submissions": submissions
+    }))))
+}
+
+pub async fn learning_results_by_class(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class_pub): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    if !is_valid_public_id(&class_pub) {
+        return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
+    }
+    let class_id: u64 = sqlx::query_scalar(
+        "SELECT c.id FROM classes c
+         JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE'
+         WHERE c.public_id = ? LIMIT 1",
+    )
+    .bind(auth.user_id)
+    .bind(&class_pub)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::Forbidden("Bạn không thuộc lớp học này.".to_string()))?;
+
+    #[derive(Serialize, FromRow)]
+    struct CommentItem {
+        public_id: String,
+        period_type: String,
+        period_key: String,
+        title: Option<String>,
+        comment_date: Option<NaiveDate>,
+        comment: Option<String>,
+    }
+
+    let comments = sqlx::query_as::<_, CommentItem>(
+        "SELECT public_id, period_type, period_key, title, comment_date, comment
+         FROM student_comments WHERE class_id = ? AND student_id = ?
+         ORDER BY comment_date DESC, id DESC LIMIT 50",
+    )
+    .bind(class_id)
+    .bind(auth.user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(json!({
+        "class_public_id": class_pub,
+        "comments": comments
+    }))))
+}

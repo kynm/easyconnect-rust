@@ -14,6 +14,10 @@ use std::collections::HashSet;
 use utoipa::ToSchema;
 use validator::Validate;
 
+pub mod parser;
+
+use axum::extract::Multipart;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/question-banks", get(list_banks).post(create_bank))
@@ -29,6 +33,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/exam-imports",
             get(list_exam_imports).post(stage_exam_import),
+        )
+        .route("/api/v1/exam-imports/upload", post(upload_exam_import))
+        .route(
+            "/api/v1/exam-imports/{public_id}",
+            get(show_exam_import).put(update_exam_import),
         )
         .route(
             "/api/v1/exam-imports/{public_id}/commit",
@@ -496,6 +505,174 @@ pub struct ExamImportSummaryDto {
     pub source_name: String,
     pub status: String,
     pub revision: u32,
+}
+
+pub async fn upload_exam_import(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    mut multipart: Multipart,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let ws_id = auth.active_workspace_id.ok_or_else(|| {
+        AppError::Forbidden("Không xác định được không gian làm việc hiện tại.".to_string())
+    })?;
+
+    let mut filename = String::from("exam.docx");
+    let mut raw: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::Validation(format!("Multipart error: {e}")))?
+    {
+        if field.name() == Some("file") {
+            if let Some(n) = field.file_name() {
+                filename = n
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("exam.docx")
+                    .to_string();
+            }
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|e| AppError::Validation(format!("Không đọc được tệp: {e}")))?;
+            if bytes.len() > 20 * 1024 * 1024 {
+                return Err(AppError::Validation(
+                    "Tệp nhập đề tối đa 20 MiB.".to_string(),
+                ));
+            }
+            raw = Some(bytes.to_vec());
+        }
+    }
+
+    let bytes = raw.ok_or_else(|| AppError::Validation("Thiếu trường `file`.".to_string()))?;
+    let parsed = parser::parse_exam_bytes(&filename, &bytes).map_err(AppError::Validation)?;
+    let source_hash = hex::encode(Sha256::digest(&bytes));
+    let public_id = new_public_id();
+
+    let draft_json = json!({
+        "quiz_title": parsed.title,
+        "questions": parsed.questions,
+        "warnings": parsed.warnings
+    });
+    let doc_json = json!({
+        "source_name": filename,
+        "source_format": parsed.source_format,
+        "raw_paragraphs": parsed.raw_paragraphs
+    });
+
+    sqlx::query(
+        "INSERT INTO exam_imports (public_id, workspace_id, owner_teacher_id, source_name, source_hash, source_bytes, document, draft, revision, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'DRAFT', NOW(), NOW())",
+    )
+    .bind(&public_id)
+    .bind(ws_id)
+    .bind(auth.user_id)
+    .bind(&filename)
+    .bind(&source_hash)
+    .bind(bytes.len() as u64)
+    .bind(sqlx::types::Json(&doc_json))
+    .bind(sqlx::types::Json(&draft_json))
+    .execute(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(json!({
+        "public_id": public_id,
+        "source_name": filename,
+        "status": "DRAFT",
+        "revision": 1,
+        "draft": draft_json
+    }))))
+}
+
+pub async fn show_exam_import(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&public_id) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy bản nhập đề.".to_string(),
+        ));
+    }
+    #[derive(FromRow)]
+    struct Row {
+        public_id: String,
+        source_name: String,
+        status: String,
+        revision: u32,
+        draft: sqlx::types::Json<Value>,
+        result: Option<sqlx::types::Json<Value>>,
+    }
+    let row = sqlx::query_as::<_, Row>(
+        "SELECT public_id, source_name, status, revision, draft, result
+         FROM exam_imports WHERE public_id = ? AND owner_teacher_id = ? LIMIT 1",
+    )
+    .bind(&public_id)
+    .bind(auth.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy bản nhập đề.".to_string()))?;
+
+    Ok(Json(ApiResponse::ok(json!({
+        "public_id": row.public_id,
+        "source_name": row.source_name,
+        "status": row.status,
+        "revision": row.revision,
+        "draft": row.draft.0,
+        "result": row.result.map(|j| j.0)
+    }))))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateExamImportRequest {
+    pub quiz_title: String,
+    pub questions: Vec<StagedImportQuestion>,
+}
+
+pub async fn update_exam_import(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+    Json(payload): Json<UpdateExamImportRequest>,
+) -> AppResult<Json<ApiResponse<ExamImportSummaryDto>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&public_id) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy bản nhập đề.".to_string(),
+        ));
+    }
+    let draft_json = json!({
+        "quiz_title": payload.quiz_title.trim(),
+        "questions": payload.questions
+    });
+    let affected = sqlx::query(
+        "UPDATE exam_imports
+         SET draft = ?, revision = revision + 1, updated_at = NOW()
+         WHERE public_id = ? AND owner_teacher_id = ? AND status = 'DRAFT'",
+    )
+    .bind(sqlx::types::Json(&draft_json))
+    .bind(&public_id)
+    .bind(auth.user_id)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+
+    if affected == 0 {
+        return Err(AppError::Conflict(
+            "Không thể cập nhật bản nháp đã commit hoặc không tồn tại.".to_string(),
+        ));
+    }
+
+    let row = sqlx::query_as::<_, ExamImportSummaryDto>(
+        "SELECT public_id, source_name, status, revision FROM exam_imports WHERE public_id = ? LIMIT 1",
+    )
+    .bind(&public_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(row)))
 }
 
 pub async fn list_exam_imports(

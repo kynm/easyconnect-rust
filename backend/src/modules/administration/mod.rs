@@ -15,6 +15,8 @@ use serde_json::json;
 use sqlx::FromRow;
 use utoipa::ToSchema;
 
+pub mod admin_extra;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/admin/dashboard", get(admin_dashboard))
@@ -27,6 +29,7 @@ pub fn router() -> Router<AppState> {
             post(approve_order),
         )
         .route("/api/v1/admin/export/teachers", get(export_teachers_csv))
+        .merge(admin_extra::extra_router())
 }
 
 fn require_admin(auth: &AuthContext) -> AppResult<()> {

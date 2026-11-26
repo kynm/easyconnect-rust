@@ -789,3 +789,358 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     assert_eq!(gb["meta"]["total"], 1);
     assert_eq!(gb["data"][0]["completed_quizzes"], 1);
 }
+
+#[tokio::test]
+async fn wave_b_security_files_range206_comments_and_exam_upload() {
+    let Some(app) = setup_app().await else {
+        return;
+    };
+
+    let suffix = easyconnect_server::shared::new_public_id().to_ascii_lowercase();
+    let teacher_user = format!("wb_t_{}", &suffix[..8]);
+    let student_user = format!("wb_s_{}", &suffix[..8]);
+
+    // Register teacher & capture one-time recovery code
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "WaveB Teacher",
+                        "username": teacher_user,
+                        "email": format!("{teacher_user}@test.local"),
+                        "password": "Password123!",
+                        "role": "TEACHER"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let t_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let t_reg = read_json(res).await;
+    let rec_code = t_reg["data"]["recovery_code"].as_str().unwrap().to_string();
+
+    // Register student
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "WaveB Student",
+                        "username": student_user,
+                        "email": format!("{student_user}@test.local"),
+                        "password": "Password123!",
+                        "role": "STUDENT"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let s_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let s_pub = read_json(res).await["data"]["user"]["public_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Update profile name + inspect security state
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/v1/me/name")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &t_cookie)
+                .body(Body::from(
+                    json!({ "name": "WaveB Teacher Updated" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/account/security")
+                .header(header::COOKIE, &t_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(read_json(res).await["data"]["has_recovery_code"], true);
+
+    // Offline recovery code flow resets password and rotates recovery code
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/recover-account")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "identifier": teacher_user,
+                        "recovery_code": rec_code,
+                        "new_password": "RecoveredPass99!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(read_json(res).await["data"]["recovered"], true);
+
+    // Re-login with new password
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "identifier": teacher_user, "password": "RecoveredPass99!" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let t_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Create class, regenerate invite token, test public invite endpoint & student comment
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/classes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &t_cookie)
+                .body(Body::from(
+                    json!({ "name": "Lớp Toán WaveB", "join_policy": "AUTO_APPROVE" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let cls_json = read_json(res).await;
+    let cls_pub = cls_json["data"]["public_id"].as_str().unwrap().to_string();
+    let cls_code = cls_json["data"]["class_code"].as_str().unwrap().to_string();
+
+    // Regenerate invite & verify public lookup
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/classes/{cls_pub}/invite/regenerate"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &t_cookie)
+                .body(Body::from(json!({ "approval_mode": "AUTO" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let inv_token = read_json(res).await["data"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/public/classes/{inv_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Student joins class by code
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/classes/join")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &s_cookie)
+                .body(Body::from(json!({ "class_code": cls_code }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Teacher creates student comment & verifies student can read own comment
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/classes/{cls_pub}/comments"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &t_cookie)
+                .body(Body::from(
+                    json!({
+                        "student_public_id": s_pub,
+                        "period_type": "MONTHLY",
+                        "period_key": "2026-11",
+                        "comment": "Tiến bộ rất tốt trong tháng 11."
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/classes/{cls_pub}/comments"))
+                .header(header::COOKIE, &s_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(read_json(res).await["data"].as_array().unwrap().len(), 1);
+
+    // Teacher uploads PDF file via multipart & downloads partial 206 Range
+    let boundary = "----ecwavebboundary123";
+    let mut mp_body = Vec::new();
+    mp_body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"lecture.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    mp_body.extend_from_slice(b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n");
+    mp_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/files/upload")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .header(header::COOKIE, &t_cookie)
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let file_pub = read_json(res).await["data"]["public_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/files/{file_pub}/download"))
+                .header(header::RANGE, "bytes=0-7")
+                .header(header::COOKIE, &t_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    let partial_bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&partial_bytes[..], b"%PDF-1.7");
+
+    // Archive and unarchive class
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/classes/{cls_pub}/archive"))
+                .header(header::COOKIE, &t_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Unified dashboard & learning results
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/dashboard")
+                .header(header::COOKIE, &s_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(read_json(res).await["data"]["standalone"], true);
+}

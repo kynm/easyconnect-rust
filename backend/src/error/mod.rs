@@ -13,8 +13,14 @@ pub enum AppError {
     #[error("unauthenticated")]
     Unauthenticated,
 
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+
     #[error("forbidden: {0}")]
     Forbidden(String),
+
+    #[error("bad gateway: {0}")]
+    BadGateway(String),
 
     #[error("not found: {0}")]
     NotFound(String),
@@ -55,7 +61,9 @@ impl AppError {
                 "UNAUTHENTICATED",
                 "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.".to_string(),
             ),
+            Self::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", msg.clone()),
             Self::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN", msg.clone()),
+            Self::BadGateway(msg) => (StatusCode::BAD_GATEWAY, "BAD_GATEWAY", msg.clone()),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, "NOT_FOUND", msg.clone()),
             Self::Conflict(msg) => (StatusCode::CONFLICT, "CONFLICT", msg.clone()),
             Self::TooManyRequests => (

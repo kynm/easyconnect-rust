@@ -11,3 +11,5 @@ frontend/dist
 *.bak
 .DS_Store
 Thumbs.db
+
+storage/
