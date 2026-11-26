@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
+import AppShell from '../components/AppShell.vue'
 import { apiRequest } from '../services/api'
 
 const router = useRouter()
@@ -36,8 +37,9 @@ async function onJoin() {
 </script>
 
 <template>
-  <div class="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10">
-    <div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+  <AppShell section="student">
+    <div class="mx-auto max-w-md py-6">
+      <div class="w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
       <h1 class="text-xl font-bold text-slate-900">Tham gia lớp học</h1>
       <p class="mt-1 text-sm text-slate-500">Nhập mã lớp 6 ký tự do giáo viên cung cấp</p>
 
@@ -68,6 +70,7 @@ async function onJoin() {
           {{ submitting ? 'Đang kiểm tra...' : 'Tham gia ngay' }}
         </button>
       </form>
+      </div>
     </div>
-  </div>
+  </AppShell>
 </template>

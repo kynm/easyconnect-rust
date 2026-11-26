@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import AppShell from '../components/AppShell.vue'
 import { apiRequest } from '../services/api'
 
 interface AdminMetrics {
@@ -24,9 +25,9 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50 px-4 py-6">
-    <div class="mx-auto max-w-6xl">
-      <header class="mb-6 flex flex-wrap items-center justify-between gap-3">
+  <AppShell section="admin">
+    <div class="space-y-6">
+      <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-2xl font-extrabold text-slate-900">Quản trị hệ thống EasyConnect</h1>
           <p class="text-sm text-slate-500">Số liệu thực tế từ MySQL (zero dữ liệu mẫu)</p>
@@ -70,5 +71,5 @@ onMounted(async () => {
         </div>
       </div>
     </div>
-  </div>
+  </AppShell>
 </template>

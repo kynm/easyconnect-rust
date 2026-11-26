@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import AppShell from '../components/AppShell.vue'
 import { apiRequest } from '../services/api'
 
 interface AssignmentItem {
@@ -28,18 +29,18 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50 px-4 py-6">
-    <div class="mx-auto max-w-5xl">
-      <header class="mb-6 flex items-center justify-between">
+  <AppShell section="student">
+    <div class="space-y-6">
+      <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 class="text-xl font-extrabold text-slate-900 sm:text-2xl">Bài tập của tôi</h1>
-          <p class="text-sm text-slate-500">Thay thế hoàn toàn cổng Portal cũ bằng giao diện Vue 3 độc lập</p>
+          <h1 class="text-xl font-extrabold text-slate-900 sm:text-2xl">Bài tập &amp; Đánh giá</h1>
+          <p class="text-sm text-slate-500">Giao diện độc lập hoàn toàn trên EasyConnect Vue 3</p>
         </div>
         <router-link
-          to="/student/dashboard"
+          to="/student/account"
           class="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700"
         >
-          ← Trang chủ
+          Lịch sử kết quả →
         </router-link>
       </header>
 
@@ -69,5 +70,5 @@ onMounted(async () => {
         </article>
       </div>
     </div>
-  </div>
+  </AppShell>
 </template>

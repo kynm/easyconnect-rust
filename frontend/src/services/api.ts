@@ -16,6 +16,23 @@ export interface AuthUser {
   is_admin: boolean
 }
 
+export interface WorkspaceItem {
+  public_id: string
+  name: string
+  role: string
+}
+
+export interface NotificationItem {
+  public_id: string
+  title: string
+  body: string
+  notification_type: string
+  priority: string
+  action_url: string | null
+  read_at: string | null
+  created_at: string | null
+}
+
 export interface ClassItem {
   public_id: string
   name: string
@@ -40,6 +57,22 @@ export async function apiRequest<T>(url: string, init: RequestInit = {}): Promis
     ...init
   })
 
+  const json = await res.json().catch(() => null)
+  if (!res.ok) {
+    throw new Error(json?.message || `HTTP ${res.status}`)
+  }
+  return (json as ApiResponse<T>).data
+}
+
+export async function apiUpload<T>(url: string, formData: FormData): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'application/json'
+    },
+    body: formData
+  })
   const json = await res.json().catch(() => null)
   if (!res.ok) {
     throw new Error(json?.message || `HTTP ${res.status}`)

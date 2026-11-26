@@ -79,7 +79,23 @@ async function main() {
       '/support',
       '/privacy-policy',
       '/terms-of-service',
-      '/data-deletion'
+      '/data-deletion',
+      '/recover-account',
+      '/admin/login'
+    ]
+
+    const authedTeacherRoutes = [
+      '/teacher/dashboard',
+      '/teacher/classes',
+      '/teacher/content',
+      '/teacher/assignments',
+      '/teacher/questions',
+      '/teacher/exam-import',
+      '/teacher/quizzes',
+      '/teacher/connect-google-drive',
+      '/teacher/subscription',
+      '/teacher/settings',
+      '/account/security'
     ]
     const report = []
     let easycheckRequests = 0
@@ -118,6 +134,63 @@ async function main() {
         page.off('pageerror', onPageError)
         page.off('console', onConsole)
 
+        report.push({
+          width,
+          route,
+          status: resp?.status() ?? 0,
+          overflow: metrics.overflow,
+          brokenImgs: metrics.brokenImgs,
+          h1Count: metrics.h1Count,
+          pageErrors: pageErrors.length,
+          consoleErrors: consoleErrors.length
+        })
+      }
+    }
+
+    // Also test authenticated Teacher views across all 6 viewports (staging only)
+    const e2eUser = `e2e_${Date.now()}`
+    await page.goto(`${BASE_URL}/register`, { waitUntil: 'networkidle0', timeout: 15000 })
+    const regOk = await page.evaluate(async (u) => {
+      const r = await fetch('/api/v1/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'E2E Verification Teacher',
+          username: u,
+          email: `${u}@staging.local`,
+          password: 'Password123!',
+          role: 'TEACHER'
+        })
+      })
+      return r.ok
+    }, e2eUser)
+    if (!regOk) throw new Error('Failed to register E2E teacher in staging DB')
+
+    for (const width of viewports) {
+      await page.setViewport({ width, height: 900 })
+      for (const route of authedTeacherRoutes) {
+        const pageErrors = []
+        const consoleErrors = []
+        const onPageError = (e) => pageErrors.push(String(e))
+        const onConsole = (m) => {
+          if (m.type() === 'error') consoleErrors.push(m.text())
+        }
+        page.on('pageerror', onPageError)
+        page.on('console', onConsole)
+
+        const resp = await page.goto(`${BASE_URL}${route}`, { waitUntil: 'networkidle0', timeout: 15000 })
+        const metrics = await page.evaluate(() => {
+          const doc = document.documentElement
+          const imgs = Array.from(document.querySelectorAll('img'))
+          const brokenImgs = imgs.filter((i) => !i.complete || i.naturalWidth === 0).length
+          return {
+            overflow: doc.scrollWidth > doc.clientWidth,
+            brokenImgs,
+            h1Count: document.querySelectorAll('h1').length
+          }
+        })
+        page.off('pageerror', onPageError)
+        page.off('console', onConsole)
         report.push({
           width,
           route,
