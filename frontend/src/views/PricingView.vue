@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import PublicShell from '../components/PublicShell.vue'
 import { apiRequest } from '../services/api'
 
 interface PackageItem {
@@ -19,23 +20,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50">
-    <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-      <div class="mx-auto flex h-16 max-w-6xl items-center justify-between px-4">
-        <router-link to="/" class="flex items-center gap-2.5">
-          <img src="/images/logo-ui.webp" alt="EasyConnect" class="h-9 w-auto" />
-          <span class="text-lg font-bold text-blue-600">EasyConnect</span>
-        </router-link>
-        <router-link
-          to="/login"
-          class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700"
-        >
-          Đăng nhập
-        </router-link>
-      </div>
-    </header>
-
-    <main class="mx-auto max-w-6xl px-4 py-10">
+  <PublicShell>
+    <div class="mx-auto max-w-6xl px-4 py-10">
       <h1 class="text-center text-2xl font-extrabold text-slate-900 sm:text-3xl">
         Bảng giá gói dịch vụ EasyConnect
       </h1>
@@ -75,6 +61,6 @@ onMounted(async () => {
           </router-link>
         </article>
       </div>
-    </main>
-  </div>
+    </div>
+  </PublicShell>
 </template>

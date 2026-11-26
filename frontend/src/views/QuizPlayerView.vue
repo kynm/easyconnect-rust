@@ -65,9 +65,32 @@ onBeforeUnmount(() => {
   }
 })
 
-async function selectSingleOption(question: AttemptQuestion, optionId: number) {
+function isOptionSelected(question: AttemptQuestion, optionId: number): boolean {
+  if (Array.isArray(question.student_answer)) {
+    return question.student_answer.includes(optionId)
+  }
+  return question.student_answer === optionId
+}
+
+async function selectOption(question: AttemptQuestion, optionId: number) {
   if (!attempt.value || submittedResult.value) return
-  question.student_answer = optionId
+  const isMulti =
+    question.question_type.toUpperCase() === 'MULTIPLE_CHOICE' ||
+    question.question_type.toUpperCase() === 'MULTI_SELECT'
+  let nextAnswer: number | number[]
+  if (isMulti) {
+    const prev = Array.isArray(question.student_answer) ? [...question.student_answer] : []
+    const idx = prev.indexOf(optionId)
+    if (idx >= 0) {
+      prev.splice(idx, 1)
+    } else {
+      prev.push(optionId)
+    }
+    nextAnswer = prev
+  } else {
+    nextAnswer = optionId
+  }
+  question.student_answer = nextAnswer
   saveStatus.value = 'saving'
   try {
     const res = await apiRequest<{ saved: boolean; remaining_seconds: number }>(
@@ -76,7 +99,7 @@ async function selectSingleOption(question: AttemptQuestion, optionId: number) {
         method: 'POST',
         body: JSON.stringify({
           display_order: question.display_order,
-          student_answer: optionId,
+          student_answer: nextAnswer,
           flagged_for_review: question.flagged_for_review
         })
       }
@@ -108,8 +131,14 @@ async function submitExam() {
 <template>
   <div class="min-h-screen bg-slate-50 px-4 py-6">
     <div class="mx-auto max-w-4xl">
-      <div v-if="error" class="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">
-        {{ error }}
+      <div v-if="error" class="space-y-4 rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">
+        <p>{{ error }}</p>
+        <router-link
+          to="/"
+          class="inline-flex min-h-[44px] items-center rounded-xl bg-white px-4 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-100"
+        >
+          ← Quay lại trang chính
+        </router-link>
       </div>
 
       <div v-else-if="submittedResult" class="rounded-2xl border border-emerald-200 bg-white p-8 text-center shadow-sm">
@@ -158,11 +187,11 @@ async function submitExam() {
               type="button"
               class="flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm transition"
               :class="
-                currentQuestion.student_answer === opt.id
+                isOptionSelected(currentQuestion, opt.id)
                   ? 'border-blue-600 bg-blue-50 font-semibold text-blue-900'
                   : 'border-slate-200 hover:border-slate-300'
               "
-              @click="selectSingleOption(currentQuestion, opt.id)"
+              @click="selectOption(currentQuestion, opt.id)"
             >
               <span>{{ opt.content }}</span>
             </button>

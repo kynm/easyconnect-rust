@@ -80,6 +80,13 @@ async function onSubmit() {
           {{ submitting ? 'Đang đăng nhập...' : 'Đăng nhập' }}
         </button>
       </form>
+
+      <p class="mt-5 text-center text-sm text-slate-600">
+        Chưa có tài khoản?
+        <router-link to="/register" class="font-semibold text-blue-600 hover:underline">
+          Đăng ký ngay
+        </router-link>
+      </p>
     </div>
   </div>
 </template>

@@ -61,7 +61,26 @@ async function main() {
     })
 
     const viewports = [360, 390, 430, 768, 1366, 1920]
-    const routes = ['/', '/pricing', '/login', '/register']
+    const routes = [
+      '/',
+      '/pricing',
+      '/login',
+      '/register',
+      '/gioi-thieu',
+      '/tinh-nang',
+      '/hoc-sinh',
+      '/trung-tam-giao-duc',
+      '/ket-qua-hoc-tap',
+      '/huong-dan-cai-dat',
+      '/huong-dan',
+      '/huong-dan/giao-vien/bat-dau',
+      '/faq',
+      '/bao-mat',
+      '/support',
+      '/privacy-policy',
+      '/terms-of-service',
+      '/data-deletion'
+    ]
     const report = []
     let easycheckRequests = 0
 

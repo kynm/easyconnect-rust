@@ -33,16 +33,16 @@ async function onLogout() {
 <template>
   <div class="min-h-screen bg-slate-50 pb-20 lg:pb-8">
     <header class="sticky top-0 z-30 border-b border-slate-200 bg-white">
-      <div class="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:h-16">
-        <div class="flex items-center gap-2.5">
+      <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 sm:h-16">
+        <div class="flex shrink-0 items-center gap-2">
           <img src="/images/logo-ui.webp" alt="EasyConnect" class="h-8 w-auto" />
           <span class="font-bold text-slate-900">EasyConnect</span>
         </div>
-        <div class="flex items-center gap-3">
-          <span class="text-sm font-medium text-slate-700">{{ auth.user?.name }}</span>
+        <div class="flex min-w-0 items-center gap-2 sm:gap-3">
+          <span class="truncate text-sm font-medium text-slate-700">{{ auth.user?.name }}</span>
           <button
             type="button"
-            class="min-h-[40px] rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            class="min-h-[44px] shrink-0 whitespace-nowrap rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
             @click="onLogout"
           >
             Đăng xuất

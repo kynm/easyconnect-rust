@@ -3,7 +3,7 @@ use crate::error::{AppError, AppResult};
 use crate::security::audit::record_audit;
 use crate::security::password::{hash_password, needs_rehash, verify_password};
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
-use axum::extract::{FromRequestParts, Path, State};
+use axum::extract::{FromRequestParts, OptionalFromRequestParts, Path, State};
 use axum::http::header::{AUTHORIZATION, USER_AGENT};
 use axum::http::request::Parts;
 use axum::routing::{get, post};
@@ -165,6 +165,21 @@ impl FromRequestParts<AppState> for AuthContext {
         }
 
         Err(AppError::Unauthenticated)
+    }
+}
+
+impl OptionalFromRequestParts<AppState> for AuthContext {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        match <Self as FromRequestParts<AppState>>::from_request_parts(parts, state).await {
+            Ok(ctx) => Ok(Some(ctx)),
+            Err(AppError::Unauthenticated) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 }
 

@@ -24,6 +24,7 @@ pub struct AppConfig {
     pub google_redirect_uri: Option<String>,
     pub google_drive_enabled: bool,
     pub google_drive_required_local: bool,
+    pub frontend_dist_dir: String,
 }
 
 impl AppConfig {
@@ -100,6 +101,7 @@ impl AppConfig {
                 "GOOGLE_DRIVE_REQUIRED_LOCAL",
                 "false",
             )),
+            frontend_dist_dir: env_or("FRONTEND_DIST_DIR", "frontend/dist"),
         })
     }
 
@@ -137,6 +139,7 @@ impl AppConfig {
             google_redirect_uri: None,
             google_drive_enabled: false,
             google_drive_required_local: false,
+            frontend_dist_dir: "frontend/dist".to_string(),
         }
     }
 

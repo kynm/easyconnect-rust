@@ -1,9 +1,42 @@
 use crate::app::AppState;
+use crate::error::AppError;
 use axum::extract::{Request, State};
-use axum::http::HeaderValue;
+use axum::http::{HeaderValue, Method};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+static LOGIN_BUCKETS: OnceLock<Mutex<HashMap<String, Vec<Instant>>>> = OnceLock::new();
+
+/// Rate-limit `POST /api/v1/auth/login` to 5 attempts per client IP per 10 minutes.
+pub async fn auth_rate_limit(req: Request, next: Next) -> Response {
+    if req.method() == Method::POST && req.uri().path() == "/api/v1/auth/login" {
+        let client_key = req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "local".to_string());
+
+        let now = Instant::now();
+        let window = Duration::from_secs(600);
+        let buckets = LOGIN_BUCKETS.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(mut map) = buckets.lock() {
+            let entry = map.entry(client_key).or_default();
+            entry.retain(|t| now.duration_since(*t) < window);
+            if entry.len() >= 5 {
+                return AppError::TooManyRequests.into_response();
+            }
+            entry.push(now);
+        }
+    }
+    next.run(req).await
+}
 
 /// Attach defense-in-depth security headers and `X-Robots-Tag: noindex, nofollow` on private routes.
 pub async fn security_headers(req: Request, next: Next) -> Response {
