@@ -1,3 +1,4 @@
+use super::{active_class_count, active_class_limit};
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
@@ -146,15 +147,7 @@ pub async fn archive_class(
     auth: AuthContext,
     Path(public_id): Path<String>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
-
-    sqlx::query("UPDATE classes SET status = 'ARCHIVED', updated_at = NOW() WHERE id = ?")
-        .bind(class_id)
-        .execute(&state.db)
-        .await?;
-
-    Ok(Json(ApiResponse::ok(json!({ "status": "ARCHIVED" }))))
+    set_class_active(&state, &auth, &public_id, false).await
 }
 
 pub async fn unarchive_class(
@@ -162,48 +155,85 @@ pub async fn unarchive_class(
     auth: AuthContext,
     Path(public_id): Path<String>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
+    set_class_active(&state, &auth, &public_id, true).await
+}
+
+async fn set_class_active(
+    state: &AppState,
+    auth: &AuthContext,
+    public_id: &str,
+    activate: bool,
+) -> AppResult<Json<ApiResponse<Value>>> {
     auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+    if !is_valid_public_id(public_id) {
+        return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
+    }
 
     let mut tx = state.db.begin().await?;
-    let _locked: Option<u64> = sqlx::query_scalar("SELECT id FROM users WHERE id = ? FOR UPDATE")
+    let _: u64 = sqlx::query_scalar("SELECT id FROM users WHERE id = ? FOR UPDATE")
         .bind(auth.user_id)
-        .fetch_optional(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
-
-    let max_classes: Option<u32> = sqlx::query_scalar(
-        "SELECT p.max_active_classes
-         FROM easyconnect_subscriptions s
-         JOIN easyconnect_packages p ON p.id = s.package_id
-         WHERE s.user_id = ? AND s.status = 'ACTIVE'
-         ORDER BY s.id DESC LIMIT 1",
+    let (class_id, current_status): (u64, String) = sqlx::query_as(
+        "SELECT id, status FROM classes WHERE public_id = ? AND owner_teacher_id = ?
+           AND (workspace_id = ? OR workspace_id IS NULL) FOR UPDATE",
     )
+    .bind(public_id)
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&mut *tx)
     .await?
-    .flatten();
-    let max_limit = max_classes.unwrap_or(2);
+    .ok_or_else(|| AppError::Forbidden("Bạn không có quyền quản lý lớp học này.".to_string()))?;
 
-    let active_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM classes WHERE owner_teacher_id = ? AND status = 'ACTIVE'",
-    )
-    .bind(auth.user_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let status = if activate { "ACTIVE" } else { "ARCHIVED" };
+    if current_status == status {
+        return Ok(Json(ApiResponse::ok(json!({ "status": status }))));
+    }
 
-    if (active_count as u32) >= max_limit {
+    if activate
+        && let Some(max_limit) = active_class_limit(&mut tx, auth.user_id).await?
+        && active_class_count(&mut tx, auth.user_id).await? >= max_limit
+    {
         return Err(AppError::Forbidden(format!(
             "Đã đạt giới hạn {max_limit} lớp đang hoạt động theo gói hiện tại (EC-CLASS-002)."
         )));
     }
 
-    sqlx::query("UPDATE classes SET status = 'ACTIVE', updated_at = NOW() WHERE id = ?")
+    sqlx::query("UPDATE classes SET status = ?, updated_at = NOW() WHERE id = ?")
+        .bind(status)
         .bind(class_id)
         .execute(&mut *tx)
         .await?;
+    let active_count = active_class_count(&mut tx, auth.user_id).await?;
+    sqlx::query(
+        "INSERT INTO teacher_usages (user_id, active_classes_count, total_classes_count, storage_used_bytes, created_at, updated_at)
+         SELECT ?, ?, COUNT(*), 0, NOW(), NOW() FROM classes WHERE owner_teacher_id = ?
+         ON DUPLICATE KEY UPDATE active_classes_count = ?, updated_at = NOW()",
+    )
+    .bind(auth.user_id)
+    .bind(active_count)
+    .bind(auth.user_id)
+    .bind(active_count)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
 
-    Ok(Json(ApiResponse::ok(json!({ "status": "ACTIVE" }))))
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        if activate {
+            "CLASS_UNARCHIVE"
+        } else {
+            "CLASS_ARCHIVE"
+        },
+        Some("Classroom"),
+        Some(class_id),
+        json!({ "public_id": public_id }),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(json!({ "status": status }))))
 }
 
 #[derive(Debug, Serialize, FromRow)]

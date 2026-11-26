@@ -1258,7 +1258,8 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
 
 #[tokio::test]
 async fn wave_b_security_files_range206_comments_and_exam_upload() {
-    let Some(app) = setup_app().await else {
+    let Some((app, db)) = setup_app_with_db().await else {
+        eprintln!("SKIPPING MySQL integration test (staging DB unavailable)");
         return;
     };
 
@@ -1580,20 +1581,103 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
     let partial_bytes = res.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&partial_bytes[..], b"%PDF-1.7");
 
-    // Archive and unarchive class
-    let res = app
-        .clone()
-        .oneshot(
+    // Archiving releases quota. Exercise the same class on a capped and an unlimited plan.
+    let archive = format!("/api/v1/classes/{cls_pub}/archive");
+    let unarchive = format!("/api/v1/classes/{cls_pub}/unarchive");
+    assignment_request(
+        &app,
+        Method::POST,
+        &archive,
+        &t_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let summary = assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/subscription",
+        &t_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(summary["active_classes_count"], 0);
+    for name in ["First active class", "Second active class"] {
+        assignment_request(
+            &app,
+            Method::POST,
+            "/api/v1/classes",
+            &t_cookie,
+            json!({"name": name}),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    let teacher_id: u64 = sqlx::query_scalar("SELECT id FROM users WHERE public_id = ?")
+        .bind(t_reg["data"]["user"]["public_id"].as_str().unwrap())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let package_id = sqlx::query(
+        "INSERT INTO easyconnect_packages (code, name, price_year, max_active_classes, is_active, sort_order, created_at, updated_at)
+         VALUES (?, 'Quota integration fixture', 0, 2, 0, 0, NOW(), NOW())",
+    )
+    .bind(format!("TEST_{}", &suffix[10..22]))
+    .execute(&db)
+    .await
+    .unwrap()
+    .last_insert_id();
+    sqlx::query(
+        "INSERT INTO easyconnect_subscriptions (user_id, package_id, status, starts_at, expires_at, created_at, updated_at)
+         VALUES (?, ?, 'ACTIVE', NOW(), NOW() + INTERVAL 1 DAY, NOW(), NOW())",
+    )
+    .bind(teacher_id)
+    .bind(package_id)
+    .execute(&db)
+    .await
+    .unwrap();
+    let activate = || {
+        app.clone().oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri(format!("/api/v1/classes/{cls_pub}/archive"))
+                .uri(&unarchive)
                 .header(header::COOKIE, &t_cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
+    };
+    let capped = activate().await.unwrap();
+    sqlx::query("UPDATE easyconnect_packages SET max_active_classes = NULL WHERE id = ?")
+        .bind(package_id)
+        .execute(&db)
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let unlimited = activate().await.unwrap();
+    let retry = activate().await.unwrap();
+    sqlx::query("DELETE FROM easyconnect_subscriptions WHERE package_id = ?")
+        .bind(package_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM easyconnect_packages WHERE id = ?")
+        .bind(package_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(capped.status(), StatusCode::FORBIDDEN);
+    assert_eq!(unlimited.status(), StatusCode::OK);
+    assert_eq!(retry.status(), StatusCode::OK);
+    let summary = assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/subscription",
+        &t_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(summary["active_classes_count"], 3);
 
     // Unified dashboard & learning results
     let res = app

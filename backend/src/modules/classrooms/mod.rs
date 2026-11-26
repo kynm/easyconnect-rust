@@ -9,11 +9,34 @@ use axum::{Json, Router};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::FromRow;
+use sqlx::{FromRow, MySqlConnection};
 use utoipa::ToSchema;
 use validator::Validate;
 
 pub mod extra;
+
+async fn active_class_limit(db: &mut MySqlConnection, teacher_id: u64) -> AppResult<Option<i64>> {
+    let limit: Option<Option<u32>> = sqlx::query_scalar(
+        "SELECT p.max_active_classes
+         FROM easyconnect_subscriptions s
+         JOIN easyconnect_packages p ON p.id = s.package_id
+         WHERE s.user_id = ? AND s.status = 'ACTIVE' AND (s.expires_at IS NULL OR s.expires_at > NOW())
+         ORDER BY s.id DESC LIMIT 1",
+    )
+    .bind(teacher_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(limit.unwrap_or(Some(2)).map(i64::from))
+}
+
+async fn active_class_count(db: &mut MySqlConnection, teacher_id: u64) -> AppResult<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM classes WHERE owner_teacher_id = ? AND status = 'ACTIVE'",
+    )
+    .bind(teacher_id)
+    .fetch_one(db)
+    .await?)
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -143,32 +166,8 @@ pub async fn create_class(
         .fetch_one(&mut *tx)
         .await?;
 
-    let active_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM classes WHERE owner_teacher_id = ? AND status = 'ACTIVE'",
-    )
-    .bind(auth.user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let max_active: Option<Option<u32>> = sqlx::query_scalar(
-        "SELECT p.max_active_classes
-         FROM easyconnect_subscriptions s
-         JOIN easyconnect_packages p ON p.id = s.package_id
-         WHERE s.user_id = ? AND s.status = 'ACTIVE' AND (s.expires_at IS NULL OR s.expires_at > NOW())
-         ORDER BY s.id DESC LIMIT 1",
-    )
-    .bind(auth.user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let limit: Option<i64> = match max_active {
-        Some(Some(n)) => Some(i64::from(n)),
-        Some(None) => None, // Unlimited plan
-        None => Some(2),    // Default FREE fallback
-    };
-
-    if let Some(max_n) = limit
-        && active_count >= max_n
+    if let Some(max_n) = active_class_limit(&mut tx, auth.user_id).await?
+        && active_class_count(&mut tx, auth.user_id).await? >= max_n
     {
         return Err(AppError::Forbidden(format!(
             "Bạn đã đạt giới hạn {max_n} lớp học đang hoạt động của gói dịch vụ hiện tại."
