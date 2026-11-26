@@ -136,7 +136,20 @@ try {
           }
           await page.evaluate(() => document.fonts.ready.then(() => undefined))
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-          await page.screenshot({ path: resolve(output, `${name}${route.replaceAll('/', '-')}-${width}.png`) })
+          const captureName = `${name}${route.replaceAll('/', '-')}`
+          await page.screenshot({ path: resolve(output, `${captureName}-${width}.png`) })
+          if (name === 'laravel') {
+            const uninitialisedOverlay = await page.evaluate(() => {
+              const dialog = document.querySelector('[x-show="lightboxOpen"][x-cloak]')
+              return dialog && getComputedStyle(dialog).display !== 'none'
+            })
+            if (uninitialisedOverlay) {
+              blocked.push({ name, route, width, state: 'lightbox', reason: 'Alpine did not initialise the fixture lightbox' })
+              const collapsed = await page.addStyleTag({ content: '[x-cloak] { display: none !important; }' })
+              await page.screenshot({ path: resolve(output, `${captureName}-normalized-${width}.png`) })
+              await collapsed.evaluate(element => element.remove())
+            }
+          }
           if (route === '/faq') {
             const items = await page.$$('main details > summary')
             assert.ok(items.length >= 2)

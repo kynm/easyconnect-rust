@@ -1,0 +1,3836 @@
+{
+  "passed": 432,
+  "observations": [
+    {
+      "name": "laravel",
+      "route": "/",
+      "width": 360,
+      "height": 800,
+      "mobile": true,
+      "scrollWidth": 360,
+      "mainSections": 11,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/login",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/register",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/recover-account",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/faq",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/tinh-nang",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/gioi-thieu",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/hoc-sinh",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/trung-tam-giao-duc",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/ket-qua-hoc-tap",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/support",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/bao-mat",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/privacy-policy",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/terms-of-service",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/data-deletion",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/pricing",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/",
+      "width": 390,
+      "height": 844,
+      "mobile": true,
+      "scrollWidth": 390,
+      "mainSections": 11,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/login",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/register",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/recover-account",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/faq",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/tinh-nang",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/gioi-thieu",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/hoc-sinh",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/trung-tam-giao-duc",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/ket-qua-hoc-tap",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/support",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/bao-mat",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/privacy-policy",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/terms-of-service",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/data-deletion",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/pricing",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/",
+      "width": 430,
+      "height": 932,
+      "mobile": true,
+      "scrollWidth": 430,
+      "mainSections": 11,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/login",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/register",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/recover-account",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/faq",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/tinh-nang",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/gioi-thieu",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/hoc-sinh",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/trung-tam-giao-duc",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/ket-qua-hoc-tap",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/support",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/bao-mat",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/privacy-policy",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/terms-of-service",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/data-deletion",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/pricing",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/",
+      "width": 768,
+      "height": 1024,
+      "mobile": true,
+      "scrollWidth": 768,
+      "mainSections": 11,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/login",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/register",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/recover-account",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/faq",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/tinh-nang",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/gioi-thieu",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/hoc-sinh",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/trung-tam-giao-duc",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/ket-qua-hoc-tap",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/support",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/bao-mat",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/privacy-policy",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/terms-of-service",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/data-deletion",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/pricing",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/",
+      "width": 1366,
+      "height": 768,
+      "mobile": true,
+      "scrollWidth": 1366,
+      "mainSections": 11,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/login",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/register",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/recover-account",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/faq",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/tinh-nang",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/gioi-thieu",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/hoc-sinh",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/trung-tam-giao-duc",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/ket-qua-hoc-tap",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/support",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/bao-mat",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/privacy-policy",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/terms-of-service",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/data-deletion",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/pricing",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/",
+      "width": 1920,
+      "height": 1080,
+      "mobile": false,
+      "scrollWidth": 1920,
+      "mainSections": 11,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/login",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/register",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/recover-account",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/faq",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/tinh-nang",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/gioi-thieu",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/hoc-sinh",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/trung-tam-giao-duc",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/ket-qua-hoc-tap",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/support",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/bao-mat",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/privacy-policy",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/terms-of-service",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/data-deletion",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/pricing",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/",
+      "width": 360,
+      "height": 800,
+      "mobile": true,
+      "scrollWidth": 360,
+      "mainSections": 10,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/login",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/register",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/recover-account",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/faq",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/tinh-nang",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/gioi-thieu",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/hoc-sinh",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/trung-tam-giao-duc",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/ket-qua-hoc-tap",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/support",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/bao-mat",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/privacy-policy",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/terms-of-service",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/data-deletion",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan-cai-dat",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/pricing",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 360,
+      "height": 800,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/",
+      "width": 390,
+      "height": 844,
+      "mobile": true,
+      "scrollWidth": 390,
+      "mainSections": 10,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/login",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/register",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/recover-account",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/faq",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/tinh-nang",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/gioi-thieu",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/hoc-sinh",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/trung-tam-giao-duc",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/ket-qua-hoc-tap",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/support",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/bao-mat",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/privacy-policy",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/terms-of-service",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/data-deletion",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan-cai-dat",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/pricing",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 390,
+      "height": 844,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/",
+      "width": 430,
+      "height": 932,
+      "mobile": true,
+      "scrollWidth": 430,
+      "mainSections": 10,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/login",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/register",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/recover-account",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/faq",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/tinh-nang",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/gioi-thieu",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/hoc-sinh",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/trung-tam-giao-duc",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/ket-qua-hoc-tap",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/support",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/bao-mat",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/privacy-policy",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/terms-of-service",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/data-deletion",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan-cai-dat",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/pricing",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 430,
+      "height": 932,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/",
+      "width": 768,
+      "height": 1024,
+      "mobile": true,
+      "scrollWidth": 768,
+      "mainSections": 10,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/login",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/register",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/recover-account",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/faq",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/tinh-nang",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/gioi-thieu",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/hoc-sinh",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/trung-tam-giao-duc",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/ket-qua-hoc-tap",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/support",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/bao-mat",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/privacy-policy",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/terms-of-service",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/data-deletion",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan-cai-dat",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/pricing",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 768,
+      "height": 1024,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/",
+      "width": 1366,
+      "height": 768,
+      "mobile": true,
+      "scrollWidth": 1366,
+      "mainSections": 10,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/login",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/register",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/recover-account",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/faq",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/tinh-nang",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/gioi-thieu",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/hoc-sinh",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/trung-tam-giao-duc",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/ket-qua-hoc-tap",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/support",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/bao-mat",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/privacy-policy",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/terms-of-service",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/data-deletion",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan-cai-dat",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/pricing",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 1366,
+      "height": 768,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/",
+      "width": 1920,
+      "height": 1080,
+      "mobile": false,
+      "scrollWidth": 1920,
+      "mainSections": 10,
+      "heroImageReady": true,
+      "fontLoaded": true,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/login",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/register",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/recover-account",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/faq",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/tinh-nang",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/gioi-thieu",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/hoc-sinh",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/trung-tam-giao-duc",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/ket-qua-hoc-tap",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/support",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/bao-mat",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/privacy-policy",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/terms-of-service",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/data-deletion",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan-cai-dat",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/pricing",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    },
+    {
+      "name": "rust",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 1920,
+      "height": 1080,
+      "status": "PASS"
+    }
+  ],
+  "failures": [],
+  "blocked": [
+    {
+      "name": "laravel",
+      "width": 360,
+      "state": "menu",
+      "reason": "The fixture rendered Alpine directives without initialising the menu"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 360,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "width": 390,
+      "state": "menu",
+      "reason": "The fixture rendered Alpine directives without initialising the menu"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 390,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "width": 430,
+      "state": "menu",
+      "reason": "The fixture rendered Alpine directives without initialising the menu"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 430,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "width": 768,
+      "state": "menu",
+      "reason": "The fixture rendered Alpine directives without initialising the menu"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 768,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "width": 1366,
+      "state": "menu",
+      "reason": "The fixture rendered Alpine directives without initialising the menu"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 1366,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan-cai-dat",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/bat-dau",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/quan-ly-lop-hoc",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/kho-hoc-lieu",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/giao-va-cham-bai-tap",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/ngan-hang-cau-hoi",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/import-bo-de",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/moi-hoc-sinh-qua-link",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/chuyen-doi-khong-gian",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/de-thi-va-khao-thi",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/giao-vien/goi-dich-vu-va-cai-dat",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/bat-dau",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/tham-gia-lop",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/khong-gian-lop-hoc",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/nop-bai-tap",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/lam-bai-kiem-tra",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    },
+    {
+      "name": "laravel",
+      "route": "/huong-dan/hoc-sinh/chuyen-doi-khong-gian",
+      "width": 1920,
+      "state": "lightbox",
+      "reason": "Alpine did not initialise the fixture lightbox"
+    }
+  ]
+}

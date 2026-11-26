@@ -53,7 +53,7 @@ try {
     await mkdir(join(fixture, dir), { recursive: true })
   }
   await writeFile(database, '', { flag: 'wx' })
-  const seed = spawnSync(php, [...phpOptions, phpRouter], { cwd: legacyRoot, env, stdio: 'ignore', windowsHide: true })
+  const seed = spawnSync(php, [...phpOptions, phpRouter], { cwd: legacyRoot, env, encoding: 'utf8', windowsHide: true })
   assert.equal(seed.status, 0, 'Could not initialize the isolated SQLite fixture')
   server = spawn(php, [...phpOptions, '-S', url.host, '-t', 'public', phpRouter], {
     cwd: legacyRoot, env, stdio: 'ignore', windowsHide: true
@@ -68,8 +68,18 @@ try {
     if (!ready) await delay(250)
   }
   assert.ok(ready && server.exitCode === null, 'The Laravel fixture must start on the specified loopback port')
-  const parity = spawn(process.execPath, [fileURLToPath(new URL('./home-parity.mjs', import.meta.url))], {
-    env: { ...process.env, EC_VISUAL_LEGACY: url.origin, EC_LEGACY_ROOT: legacyRoot },
+  const workspace = process.env.EC_VISUAL_SCOPE === 'workspace'
+  const parityScript = workspace ? './legacy-workspace.mjs' : './home-parity.mjs'
+  const parityEnv = { ...process.env, EC_VISUAL_LEGACY: url.origin, EC_LEGACY_ROOT: legacyRoot }
+  if (workspace) {
+    const fixtureUsers = JSON.parse(seed.stdout)
+    parityEnv.EC_LEGACY_TEACHER = fixtureUsers.teacher_email
+    parityEnv.EC_LEGACY_STUDENT = fixtureUsers.student_email
+    parityEnv.EC_LEGACY_CLASS = fixtureUsers.class
+    parityEnv.EC_LEGACY_FIXTURE_PASSWORD = env.EC_PERF_PASSWORD
+  }
+  const parity = spawn(process.execPath, [fileURLToPath(new URL(parityScript, import.meta.url))], {
+    env: parityEnv,
     stdio: 'inherit',
     windowsHide: true
   })

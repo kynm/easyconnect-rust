@@ -1,0 +1,20 @@
+# Đối chiếu giao diện
+
+| Màn hình | Nguồn Laravel | Bản Vue | Trạng thái |
+|---|---|---|---|
+| Trang chủ khách | `pages/home.blade.php`, `home-reference.css`, `public-footer.blade.php` | `HomeView`, `HomeHeader`, `HomeFooter` | Đã chuyển các khối thuộc EasyConnect, hero gốc, menu, FAQ và footer. Xem [kết quả visual](visual-parity.md). |
+| Đăng nhập | `auth/login.blade.php`, `layouts/guest.blade.php`, `auth-field.blade.php` | `LoginView`, `GuestAuthLayout`, `AuthField` | Đã chuyển bố cục, nhãn nổi, CTA, Google và liên kết hỗ trợ/pháp lý. Chức năng ghi nhớ phiên còn thiếu. |
+| Đăng ký | `auth/register.blade.php` | `RegisterView` | Đã chuyển thẻ vai trò mặc định giáo viên, bố cục, xác nhận mật khẩu và Google. Mã khôi phục một lần tiếp tục dùng API hiện hữu. |
+| Khôi phục | `auth/recovery.blade.php` | `RecoverAccountView` | Đã đưa hai form về cùng màn hình và bổ sung xác nhận mật khẩu. Khôi phục bằng mã đã kiểm thử cục bộ. |
+| Tính năng, giới thiệu, học sinh, trung tâm, kết quả, hỗ trợ | `pages/features.blade.php`, `about`, `students`, `centers`, `learning-results`, `support` | Các Vue view riêng, ảnh và CSS tham chiếu | Đã chuyển bố cục, CTA, breadcrumb và nội dung độc lập. Có ảnh chụp tại sáu viewport. |
+| Bảo mật và ba trang pháp lý | `pages/security.blade.php`, `privacy-policy`, `terms-of-service`, `data-deletion` | Các Vue view riêng | Đã chuyển cấu trúc và nội dung dùng cho EasyConnect. Điều chỉnh phần mô tả cookie, đăng nhập Google/Drive và các thao tác tích hợp cũ theo nguồn Rust. |
+| Hỏi đáp, hướng dẫn, cài PWA | `faq.blade.php`, `guide*`, `install-guide.blade.php`, hai catalog PHP | `FaqView`, `GuideHubView`, `GuideArticleView`, `InstallGuideView` | Đã chuyển 16 bài, 67 bước, video tham chiếu, bộ lọc, mở ảnh, cách chọn thiết bị và hiển thị QR. Tương tác trình duyệt của fixture PHP bị giới hạn bởi Alpine. |
+| Bảng giá | `pages/pricing.blade.php`, `Package` | `PricingView` | Đã chuyển thẻ gói, quota, thời hạn và CTA. Dùng API gói hiện có và xử lý trạng thái tải/lỗi/rỗng. Chính sách nâng cấp và gia hạn còn chờ đối chứng. |
+| Khung không gian và Dashboard | `layouts/app.blade.php`, `livewire/teacher/dashboard.blade.php`, `livewire/student/dashboard.blade.php` | `AppShell`, `DashboardView` | Đã chuyển menu hai vai trò, chế độ thu gọn, thao tác nhanh và khối số liệu có API hiện hữu. Chờ các khối lịch, nhật ký, bài sắp tới và dữ liệu so sánh hai bên. |
+| Danh sách lớp giáo viên | `livewire/teacher/class-list.blade.php` | `TeacherClassesView` | Đã chuyển banner, thẻ hạn mức, lọc trạng thái, hộp tạo lớp và xác nhận lưu trữ. Còn nhóm lớp chia sẻ riêng và chọn workspace sở hữu. |
+| Chi tiết lớp giáo viên | `livewire/teacher/class-detail.blade.php` | `ClassDetailView` | Đã chuyển banner, sao chép mã, điều hướng chuyên mục và form cập nhật thông tin. Chia sẻ mở phần liên kết mời và thành viên hiện có. Ảnh bìa, lịch học, đính kèm, menu thêm nội dung và tab Bài tập nội tuyến còn sai khác. |
+| Mã lớp và lời mời | `livewire/student/join-class.blade.php`, `class-invitation*.blade.php` | `JoinClassView`, `ClassInvitationView` | Đã chuyển form theo nhận diện học sinh, banner, thông tin, lịch/lộ trình từ API và trạng thái yêu cầu. Tiếp tục về link lời mời sau khi học sinh đăng nhập bằng mật khẩu. Ảnh bìa tùy chỉnh và trạng thái dành cho đồng giáo viên còn chờ. |
+| Đặt lại mật khẩu, quản trị đăng nhập | `auth/reset-password.blade.php`, `admin/auth/login.blade.php` | `ResetPasswordView`, `AdminLoginView` | Đã khôi phục form và nối endpoint mật khẩu hiện có. Chưa có thư gửi thật, Google Admin và ghi nhớ phiên. |
+| Các màn hình còn lại | 128 tệp Blade được kiểm kê trong audit PHP | 33 view Vue ban đầu và các route tương ứng trong bản đồ | Cần kiểm từng trạng thái, tab, menu và modal. Các ảnh trước đây có tại [đối chiếu Production](../production-ui-comparison.md). |
+
+Trang chủ có CTA đăng nhập trong menu thu gọn để người dùng mật khẩu truy cập trực tiếp từ menu. Điều hướng không gian làm việc sử dụng điểm vào `/app` của Rust. Màn hình trang chủ có phiên xác thực và thương hiệu tenant cần một lát đối chiếu riêng.
