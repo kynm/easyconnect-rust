@@ -115,7 +115,7 @@ pub struct ClassPostDto {
     pub author_name: String,
     pub content: String,
     pub is_pinned: bool,
-    pub created_at: Option<chrono::NaiveDateTime>,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[utoipa::path(get, path = "/api/v1/classes/{class_public_id}/feed", responses((status = 200, body = ApiResponse<Vec<ClassPostDto>>)))]
@@ -234,6 +234,6 @@ pub async fn create_class_post(
         author_name: auth.name,
         content: payload.content.trim().to_string(),
         is_pinned: false,
-        created_at: Some(chrono::Utc::now().naive_utc()),
+        created_at: Some(chrono::Utc::now()),
     })))
 }

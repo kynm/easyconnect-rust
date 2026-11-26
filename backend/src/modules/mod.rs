@@ -5,6 +5,8 @@ pub mod billing;
 pub mod classrooms;
 pub mod examinations;
 pub mod notifications;
+pub mod public_pages;
 pub mod question_bank;
 pub mod resources;
+pub mod roadmaps;
 pub mod tenants;

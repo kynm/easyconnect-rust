@@ -256,7 +256,7 @@ pub async fn submit_assignment(
     struct PubRow {
         id: u64,
         class_id: u64,
-        due_at: Option<chrono::NaiveDateTime>,
+        due_at: Option<chrono::DateTime<Utc>>,
         allow_late: i8,
         allow_resubmit: i8,
         assignment_scope: String,
@@ -310,7 +310,7 @@ pub async fn submit_assignment(
     }
 
     // Authoritative server deadline check (EC-ASSIGN-001)
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
     let is_late = pub_row.due_at.is_some_and(|due| now > due);
     if is_late && pub_row.allow_late == 0 {
         return Err(AppError::Forbidden("Đã quá hạn nộp bài.".to_string()));
@@ -323,7 +323,7 @@ pub async fn submit_assignment(
         public_id: String,
         score: Option<Decimal>,
         draft_score: Option<Decimal>,
-        deleted_at: Option<chrono::NaiveDateTime>,
+        deleted_at: Option<chrono::DateTime<Utc>>,
     }
 
     let existing = sqlx::query_as::<_, ExistingSub>(

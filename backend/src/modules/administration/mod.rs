@@ -85,7 +85,7 @@ pub struct AdminTeacherDto {
     pub username: Option<String>,
     pub email: Option<String>,
     pub status: String,
-    pub last_login_at: Option<chrono::NaiveDateTime>,
+    pub last_login_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[utoipa::path(get, path = "/api/v1/admin/teachers", responses((status = 200, body = ApiResponse<Vec<AdminTeacherDto>>)))]
@@ -133,7 +133,7 @@ pub struct AuditLogDto {
     pub auditable_type: Option<String>,
     #[schema(value_type = Option<serde_json::Value>)]
     pub payload: Option<sqlx::types::Json<serde_json::Value>>,
-    pub created_at: chrono::NaiveDateTime,
+    pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[utoipa::path(get, path = "/api/v1/admin/audit-logs", responses((status = 200, body = ApiResponse<Vec<AuditLogDto>>)))]
@@ -155,7 +155,7 @@ pub async fn list_audit_logs(
 pub struct DeploymentHistoryDto {
     pub public_id: String,
     pub status: String,
-    pub created_at: Option<chrono::NaiveDateTime>,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// G1 Decision #4: Read-only deployment history (replaces web PHP/Composer/Artisan shell execution).

@@ -31,7 +31,7 @@ pub struct DriveStatusDto {
     pub email: Option<String>,
     pub name: Option<String>,
     pub root_folder_id: Option<String>,
-    pub last_synced_at: Option<chrono::NaiveDateTime>,
+    pub last_synced_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, FromRow)]
@@ -42,7 +42,7 @@ struct DriveConnRow {
     status: String,
     root_easyconnect_folder_id: Option<String>,
     refresh_token_encrypted: Option<String>,
-    last_synced_at: Option<chrono::NaiveDateTime>,
+    last_synced_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Align resumable chunk size down to 256 KiB and clamp within [256 KiB, 256 MiB].

@@ -49,7 +49,7 @@ pub struct SubscriptionSummaryDto {
     pub max_active_classes: Option<u32>,
     pub active_classes_count: u32,
     pub storage_used_bytes: u64,
-    pub expires_at: Option<chrono::NaiveDateTime>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[utoipa::path(get, path = "/api/v1/subscription", responses((status = 200, body = ApiResponse<SubscriptionSummaryDto>)))]
@@ -65,7 +65,7 @@ pub async fn current_subscription(
         name: String,
         status: String,
         max_active_classes: Option<u32>,
-        expires_at: Option<chrono::NaiveDateTime>,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
     }
 
     let sub = sqlx::query_as::<_, SubRow>(

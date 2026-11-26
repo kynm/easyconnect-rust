@@ -125,7 +125,7 @@ pub async fn create_class(
         .to_ascii_uppercase();
     if !matches!(
         join_policy.as_str(),
-        "REQUIRE_APPROVAL" | "AUTO_APPROVE" | "CLOSED"
+        "REQUIRE_APPROVAL" | "AUTO_APPROVE" | "OPEN" | "CLOSED"
     ) {
         return Err(AppError::Validation(
             "Chính sách tham gia lớp không hợp lệ.".to_string(),
@@ -134,9 +134,14 @@ pub async fn create_class(
 
     let mut tx = state.db.begin().await?;
 
-    // EC-CLASS-002 & EC-CLASS-003: Check active class quota under row lock
+    // EC-CLASS-002 & EC-CLASS-003: Lock owner user row (avoids InnoDB gap-lock deadlocks between different teachers)
+    let _: u64 = sqlx::query_scalar("SELECT id FROM users WHERE id = ? FOR UPDATE")
+        .bind(auth.user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
     let active_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM classes WHERE owner_teacher_id = ? AND status = 'ACTIVE' FOR UPDATE",
+        "SELECT COUNT(*) FROM classes WHERE owner_teacher_id = ? AND status = 'ACTIVE'",
     )
     .bind(auth.user_id)
     .fetch_one(&mut *tx)
@@ -348,7 +353,9 @@ pub async fn join_class(
         })));
     }
 
-    let membership_status = if cls.join_policy.eq_ignore_ascii_case("AUTO_APPROVE") {
+    let membership_status = if cls.join_policy.eq_ignore_ascii_case("AUTO_APPROVE")
+        || cls.join_policy.eq_ignore_ascii_case("OPEN")
+    {
         "ACTIVE"
     } else {
         "PENDING"

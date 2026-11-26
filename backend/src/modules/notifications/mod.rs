@@ -27,8 +27,8 @@ pub struct NotificationItemDto {
     pub notification_type: String,
     pub priority: String,
     pub action_url: Option<String>,
-    pub read_at: Option<chrono::NaiveDateTime>,
-    pub created_at: Option<chrono::NaiveDateTime>,
+    pub read_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[utoipa::path(get, path = "/api/v1/notifications", responses((status = 200, body = ApiResponse<Vec<NotificationItemDto>>)))]

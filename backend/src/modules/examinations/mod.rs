@@ -1,9 +1,10 @@
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
+use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::extract::{Path, State};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use rust_decimal::Decimal;
@@ -16,7 +17,9 @@ use utoipa::ToSchema;
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/quizzes", get(list_quizzes))
+        .route("/api/v1/quizzes", get(list_quizzes).post(create_quiz))
+        .route("/api/v1/quizzes/{public_id}", delete(delete_quiz))
+        .route("/api/v1/quiz-assignments", post(assign_quiz))
         .route(
             "/api/v1/attempts/start/{assignment_public_id}",
             post(start_attempt),
@@ -28,6 +31,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/attempts/{attempt_public_id}/submit",
             post(submit_attempt),
+        )
+        .route(
+            "/api/v1/attempts/{attempt_public_id}/adjust-score",
+            post(adjust_attempt_score),
         )
 }
 
@@ -212,7 +219,9 @@ pub async fn start_attempt(
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy bài kiểm tra.".to_string()))?;
 
-    if !assign.status.eq_ignore_ascii_case("PUBLISHED") {
+    if !assign.status.eq_ignore_ascii_case("PUBLISHED")
+        && !assign.status.eq_ignore_ascii_case("ACTIVE")
+    {
         return Err(AppError::Forbidden(
             "Bài kiểm tra chưa được công bố.".to_string(),
         ));
@@ -234,6 +243,76 @@ pub async fn start_attempt(
     }
 
     let mut tx = state.db.begin().await?;
+
+    // Resume existing non-expired IN_PROGRESS attempt (prevents lockout on page refresh)
+    #[derive(FromRow)]
+    struct ActiveAttemptRow {
+        id: u64,
+        public_id: String,
+        attempt_number: u16,
+        started_at: chrono::NaiveDateTime,
+        expires_at: chrono::NaiveDateTime,
+    }
+    let existing_active = sqlx::query_as::<_, ActiveAttemptRow>(
+        "SELECT id, public_id, attempt_number, started_at, expires_at
+         FROM quiz_attempts
+         WHERE quiz_assignment_id = ? AND student_id = ? AND status = 'IN_PROGRESS' AND expires_at > UTC_TIMESTAMP()
+         ORDER BY id DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(assign.id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(active) = existing_active {
+        #[derive(FromRow)]
+        struct ExistingQRow {
+            display_order: u32,
+            question_type: String,
+            content: String,
+            score: Decimal,
+            options_snapshot: Option<sqlx::types::Json<Value>>,
+            student_answer: Option<sqlx::types::Json<Value>>,
+            flagged_for_review: i8,
+            media: Option<sqlx::types::Json<Value>>,
+        }
+        let existing_qs = sqlx::query_as::<_, ExistingQRow>(
+            "SELECT display_order, question_type, content, score, options_snapshot, student_answer, flagged_for_review, media
+             FROM attempt_questions
+             WHERE quiz_attempt_id = ?
+             ORDER BY display_order ASC, id ASC",
+        )
+        .bind(active.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let now = Utc::now().naive_utc();
+        let questions = existing_qs
+            .into_iter()
+            .map(|q| AttemptQuestionDto {
+                display_order: q.display_order,
+                question_type: q.question_type,
+                content: q.content,
+                score: q.score,
+                options: sanitize_options_for_student(q.options_snapshot.map(|j| j.0)),
+                student_answer: q.student_answer.map(|j| j.0),
+                flagged_for_review: q.flagged_for_review != 0,
+                media: q.media.map(|j| j.0),
+            })
+            .collect();
+
+        return Ok(Json(ApiResponse::ok(AttemptPayloadDto {
+            attempt_public_id: active.public_id,
+            attempt_number: active.attempt_number,
+            status: "IN_PROGRESS".to_string(),
+            started_at: active.started_at.to_string(),
+            expires_at: active.expires_at.to_string(),
+            server_now: now.to_string(),
+            remaining_seconds: (active.expires_at - now).num_seconds().max(0),
+            questions,
+        })));
+    }
 
     // Check student override (EC-QUIZ-004)
     #[derive(FromRow)]
@@ -433,7 +512,7 @@ pub async fn save_answer(
         id: u64,
         student_id: u64,
         status: String,
-        expires_at: chrono::NaiveDateTime,
+        expires_at: chrono::DateTime<Utc>,
     }
 
     // Row lock prevents race between autosave and submit (EC-QUIZ-002)
@@ -457,7 +536,7 @@ pub async fn save_answer(
         ));
     }
 
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
     if now > attempt.expires_at {
         finalize_attempt_in_tx(&mut tx, attempt.id, true).await?;
         tx.commit().await?;
@@ -530,7 +609,7 @@ pub async fn submit_attempt(
         id: u64,
         student_id: u64,
         status: String,
-        expires_at: chrono::NaiveDateTime,
+        expires_at: chrono::DateTime<Utc>,
         final_score: Decimal,
     }
 
@@ -559,7 +638,7 @@ pub async fn submit_attempt(
         })));
     }
 
-    let is_timed_out = Utc::now().naive_utc() > attempt.expires_at;
+    let is_timed_out = Utc::now() > attempt.expires_at;
     let (status, final_score) = finalize_attempt_in_tx(&mut tx, attempt.id, is_timed_out).await?;
     tx.commit().await?;
 
@@ -630,6 +709,353 @@ pub async fn finalize_attempt_in_tx(
     .await?;
 
     Ok((new_status.to_string(), total_auto))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateQuizRequest {
+    pub title: String,
+    pub description: Option<String>,
+    pub default_duration: Option<u32>,
+    pub question_public_ids: Vec<String>,
+}
+
+pub async fn create_quiz(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(payload): Json<CreateQuizRequest>,
+) -> AppResult<Json<ApiResponse<QuizSummaryDto>>> {
+    auth.require_role("teacher")?;
+    let title = payload.title.trim();
+    if title.len() < 2 || title.len() > 200 {
+        return Err(AppError::Validation(
+            "Tên đề kiểm tra phải từ 2 đến 200 ký tự.".to_string(),
+        ));
+    }
+    if payload.question_public_ids.is_empty() {
+        return Err(AppError::Validation(
+            "Đề kiểm tra phải có ít nhất 1 câu hỏi.".to_string(),
+        ));
+    }
+
+    let duration = payload.default_duration.unwrap_or(15).clamp(1, 300);
+    let mut tx = state.db.begin().await?;
+
+    #[derive(FromRow)]
+    struct QLookup {
+        id: u64,
+        default_score: Decimal,
+    }
+
+    let mut resolved = Vec::with_capacity(payload.question_public_ids.len());
+    let mut total_score = Decimal::ZERO;
+    for q_pub in &payload.question_public_ids {
+        if !is_valid_public_id(q_pub) {
+            return Err(AppError::Validation(
+                "Mã câu hỏi ULID không hợp lệ.".to_string(),
+            ));
+        }
+        let q = sqlx::query_as::<_, QLookup>(
+            "SELECT id, default_score FROM questions WHERE public_id = ? AND owner_teacher_id = ? LIMIT 1",
+        )
+        .bind(q_pub)
+        .bind(auth.user_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::Forbidden("Câu hỏi không thuộc quyền sở hữu của bạn.".to_string()))?;
+        total_score += q.default_score;
+        resolved.push(q);
+    }
+
+    let public_id = new_public_id();
+    let res = sqlx::query(
+        "INSERT INTO quizzes (public_id, owner_teacher_id, workspace_id, title, description, default_duration, total_score, status, creation_mode, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'PUBLISHED', 'STANDARD', NOW(), NOW())",
+    )
+    .bind(&public_id)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
+    .bind(title)
+    .bind(payload.description.as_deref())
+    .bind(duration)
+    .bind(total_score)
+    .execute(&mut *tx)
+    .await?;
+    let quiz_id = res.last_insert_id();
+
+    for (idx, q) in resolved.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO quiz_questions (quiz_id, question_id, score, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, ?, NOW(), NOW())",
+        )
+        .bind(quiz_id)
+        .bind(q.id)
+        .bind(q.default_score)
+        .bind((idx + 1) as u32)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    Ok(Json(ApiResponse::ok(QuizSummaryDto {
+        public_id,
+        title: title.to_string(),
+        default_duration: duration,
+        total_score,
+        status: "PUBLISHED".to_string(),
+        creation_mode: "STANDARD".to_string(),
+    })))
+}
+
+/// EC-QUIZ-006: Reject delete if assigned; archive if historical attempts exist; hard delete only when unassigned + zero attempts.
+pub async fn delete_quiz(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&public_id) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy đề kiểm tra.".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    let quiz_id: u64 = sqlx::query_scalar(
+        "SELECT id FROM quizzes WHERE public_id = ? AND owner_teacher_id = ? FOR UPDATE",
+    )
+    .bind(&public_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy đề kiểm tra.".to_string()))?;
+
+    let assigned_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM quiz_assignments WHERE quiz_id = ?")
+            .bind(quiz_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if assigned_count > 0 {
+        return Err(AppError::Conflict(
+            "Đề kiểm tra đang được giao cho lớp học. Hãy gỡ khỏi lớp trước khi xóa.".to_string(),
+        ));
+    }
+
+    let attempt_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM quiz_attempts qa
+         JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
+         WHERE qas.quiz_id = ?",
+    )
+    .bind(quiz_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let outcome = if attempt_count > 0 {
+        sqlx::query("UPDATE quizzes SET status = 'ARCHIVED', updated_at = NOW() WHERE id = ?")
+            .bind(quiz_id)
+            .execute(&mut *tx)
+            .await?;
+        "ARCHIVED"
+    } else {
+        sqlx::query("DELETE FROM quiz_questions WHERE quiz_id = ?")
+            .bind(quiz_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM quizzes WHERE id = ?")
+            .bind(quiz_id)
+            .execute(&mut *tx)
+            .await?;
+        "DELETED"
+    };
+    tx.commit().await?;
+
+    Ok(Json(ApiResponse::ok(json!({ "action": outcome }))))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AssignQuizRequest {
+    pub quiz_public_id: String,
+    pub class_public_id: String,
+    pub duration_minutes: Option<u32>,
+    pub attempt_limit: Option<u16>,
+}
+
+pub async fn assign_quiz(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(payload): Json<AssignQuizRequest>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&payload.quiz_public_id) || !is_valid_public_id(&payload.class_public_id)
+    {
+        return Err(AppError::Validation("ULID không hợp lệ.".to_string()));
+    }
+
+    #[derive(FromRow)]
+    struct QuizRow {
+        id: u64,
+        default_duration: u32,
+    }
+    let quiz = sqlx::query_as::<_, QuizRow>(
+        "SELECT id, default_duration FROM quizzes WHERE public_id = ? AND owner_teacher_id = ? LIMIT 1",
+    )
+    .bind(&payload.quiz_public_id)
+    .bind(auth.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::Forbidden("Đề kiểm tra không thuộc quyền sở hữu của bạn.".to_string()))?;
+
+    let class_id: u64 = sqlx::query_scalar(
+        "SELECT c.id FROM classes c
+         LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
+         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
+         LIMIT 1",
+    )
+    .bind(auth.user_id)
+    .bind(&payload.class_public_id)
+    .bind(auth.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::Forbidden("Bạn không có quyền giao đề cho lớp học này.".to_string()))?;
+
+    let assign_pub = new_public_id();
+    let duration = payload.duration_minutes.unwrap_or(quiz.default_duration);
+    let limit = payload.attempt_limit.unwrap_or(1);
+
+    sqlx::query(
+        "INSERT INTO quiz_assignments (public_id, quiz_id, class_id, duration_minutes, attempt_limit, shuffle_questions, shuffle_options, show_score_policy, show_answer_policy, status, creation_mode, retake_mode, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, 0, 'AFTER_SUBMIT', 'AFTER_SUBMIT', 'PUBLISHED', 'STANDARD', 'HIGHEST', NOW(), NOW())",
+    )
+    .bind(&assign_pub)
+    .bind(quiz.id)
+    .bind(class_id)
+    .bind(duration)
+    .bind(limit)
+    .execute(&state.db)
+    .await?;
+
+    Ok(Json(ApiResponse::ok(json!({
+        "assignment_public_id": assign_pub,
+        "duration_minutes": duration,
+        "attempt_limit": limit
+    }))))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AdjustScoreRequest {
+    pub adjusted_score: Decimal,
+    pub reason: String,
+}
+
+/// EC-QUIZ-005: Teacher score adjustment requires reason >= 3 chars, preserves student_answer, caps at total_score, writes audit_logs.
+pub async fn adjust_attempt_score(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(attempt_public_id): Path<String>,
+    Json(payload): Json<AdjustScoreRequest>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&attempt_public_id) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy lượt làm bài.".to_string(),
+        ));
+    }
+    let reason = payload.reason.trim();
+    if reason.chars().count() < 3 {
+        return Err(AppError::Validation(
+            "Lý do điều chỉnh điểm phải có ít nhất 3 ký tự.".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    #[derive(FromRow)]
+    struct AdjustRow {
+        id: u64,
+        class_id: u64,
+        status: String,
+        final_score: Decimal,
+        total_score: Decimal,
+    }
+
+    let row = sqlx::query_as::<_, AdjustRow>(
+        "SELECT qa.id, qas.class_id, qa.status, qa.final_score, q.total_score
+         FROM quiz_attempts qa
+         JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
+         JOIN quizzes q ON q.id = qas.quiz_id
+         WHERE qa.public_id = ? FOR UPDATE",
+    )
+    .bind(&attempt_public_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy lượt làm bài.".to_string()))?;
+
+    let allowed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM classes c
+         LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
+         WHERE c.id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)",
+    )
+    .bind(auth.user_id)
+    .bind(row.class_id)
+    .bind(auth.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if allowed == 0 {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền điều chỉnh điểm lượt thi này.".to_string(),
+        ));
+    }
+
+    if !matches!(row.status.as_str(), "SUBMITTED" | "TIMED_OUT" | "GRADED") {
+        return Err(AppError::Conflict(
+            "Chỉ được điều chỉnh điểm cho bài thi đã nộp.".to_string(),
+        ));
+    }
+
+    if payload.adjusted_score < Decimal::ZERO || payload.adjusted_score > row.total_score {
+        return Err(AppError::Validation(format!(
+            "Điểm điều chỉnh phải nằm trong khoảng 0 đến {}.",
+            row.total_score
+        )));
+    }
+
+    sqlx::query(
+        "UPDATE quiz_attempts
+         SET manual_score = ?, final_score = ?, status = 'GRADED', graded_by = ?, graded_at = NOW(), feedback = ?, updated_at = NOW()
+         WHERE id = ?",
+    )
+    .bind(payload.adjusted_score)
+    .bind(payload.adjusted_score)
+    .bind(auth.user_id)
+    .bind(reason)
+    .bind(row.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "QUIZ_SCORE_ADJUSTED",
+        Some("QuizAttempt"),
+        Some(row.id),
+        json!({
+            "attempt_public_id": attempt_public_id,
+            "previous_score": row.final_score.to_string(),
+            "new_score": payload.adjusted_score.to_string(),
+            "reason": reason
+        }),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(ApiResponse::ok(json!({
+        "attempt_public_id": attempt_public_id,
+        "previous_score": row.final_score,
+        "final_score": payload.adjusted_score,
+        "status": "GRADED"
+    }))))
 }
 
 #[cfg(test)]
