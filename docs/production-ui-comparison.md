@@ -33,6 +33,23 @@ Trang chủ tại các kích thước còn lại
 - Trang chủ Production có hero mở rộng, nhóm minh họa quy trình học tập và các tình huống khảo thí. Rust dùng hero giới hạn chiều rộng, một lưới tính năng và bố cục nội dung ngắn hơn. Menu Rust đã thêm đích Trang chủ, Dành cho học sinh và Cài trên điện thoại trong menu mobile. Vị trí hành động chính, mật độ, kiểu chữ và nội dung còn khác.
 - Đăng nhập trên Production có biểu trưng bên ngoài thẻ, lựa chọn ghi nhớ, nút Google, hướng dẫn cài và liên kết hỗ trợ/pháp lý. Rust đặt biểu trưng trong thẻ và có luồng username/email, Google và khôi phục. Đăng ký Production có trường xác nhận mật khẩu. Rust còn thiếu nhóm liên kết và xác nhận tương ứng.
 - Production và Rust đều đưa khách mở `/app` tới đăng nhập sau bản sửa. Cả hai route dùng ảnh màn hình cuối sau chuyển hướng. Kiểm thử riêng xác minh lại đường đi khi service worker Rust đã điều khiển trang.
-- Hướng dẫn, bảng giá, hỏi đáp và hỗ trợ có bố cục, tiêu đề hoặc nhóm nội dung khác. Đã xác minh trạng thái đầu tiên và kích thước công khai. Trạng thái sau đăng nhập, modal thao tác, loading mạng chậm, dữ liệu trống có ngữ cảnh và thông báo nghiệp vụ Production còn chờ phiên kiểm thử.
+- Hướng dẫn, bảng giá, hỏi đáp và hỗ trợ có bố cục, tiêu đề hoặc nhóm nội dung khác. Đã xác minh trạng thái đầu tiên và kích thước công khai. Phiên giáo viên sau đó được kiểm tra ở chế độ đọc. Trạng thái lỗi, mạng chậm và các luồng học sinh Production còn chờ xác minh.
+
+## Phiên giáo viên Production
+
+| Màn hình | Đã quan sát trực tiếp |
+|---|---|
+| Dashboard | Thao tác nhanh, lớp của tôi, lịch dạy, bài kiểm tra gần đây và nhật ký. |
+| Lớp học | Chỉ tiêu, bộ lọc lớp hoạt động/lưu trữ, lớp quản lý/được chia sẻ/tham gia dạy. Form tạo lớp có workspace sở hữu, tên, môn, khối, chính sách vào lớp và mô tả. |
+| Chi tiết lớp | Lối cập nhật lớp và chia sẻ, Bảng tin, Lộ trình, Bài giảng, Tài liệu, Bài tập, Kiểm tra, Thành viên, Bảng điểm và Nhận xét. |
+| Kho học liệu | Nhóm bài giảng, giáo án, tài liệu. Tìm, lọc môn/khối/thời gian, sắp xếp, xem và xuất bản. |
+| Bài tập và chấm bài | Danh mục bài tập, giao cho lớp và trạng thái đã giao. Biểu mẫu giao bài có lớp, hạn nộp, nộp muộn và nộp lại. |
+| Ngân hàng câu hỏi | Thêm câu/nhóm, dán hàng loạt, Excel, JSON, sửa, nhân bản, lọc loại và độ khó. |
+| Nhập đề | Word/Excel, mẫu nhận diện, phân tích, bản nháp, đổi tên, tìm/lọc và tiếp tục chỉnh sửa. |
+| Đề thi và kết quả | Tạo, giao, xem chi tiết, sao chép, sửa, xoá, bù giờ và gỡ. |
+| Gói dịch vụ | Quota theo gói, trạng thái gói, lựa chọn gia hạn và nâng cấp. |
+| Cài đặt | Kết nối, hồ sơ, tên miền và thương hiệu. Có hành động đồng bộ Drive và ngắt kết nối. |
+
+Đã cập nhật Rust để mở đủ mục điều hướng không gian giáo viên trên mobile, tách Bài giảng/Tài liệu và thêm Bảng điểm lớp. Đã xây dựng màn hình giao bài, chấm bài nộp dạng văn bản và xem lại bài kiểm tra theo quyền công bố. Bảng trên ghi chức năng quan sát được, ảnh kèm trong báo cáo chỉ dùng giao diện công khai.
 
 Nguồn công khai [EasyConnect Production](https://connect.easycheck.io.vn/) và [Đăng nhập Production](https://connect.easycheck.io.vn/login).

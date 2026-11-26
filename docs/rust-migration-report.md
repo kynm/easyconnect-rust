@@ -10,6 +10,16 @@ Ngày 26/11/2026, nhánh `codex/production-parity` từ commit `32873f5`. Backen
 | Bài tập | `backend/src/modules/assignments/mod.rs` sắp xếp bài theo lần phát hành mới nhất học sinh có quyền thấy. | Khắc phục lỗi MySQL 3065 gây HTTP 500. Giữ DTO, điều kiện hiện có và đúng một hàng mỗi bài. |
 | Kiểm thử | `backend/tests/integration_staging.rs` bổ sung xác nhận danh sách và manifest. `scripts/e2e-parity-smoke.mjs` dùng tài khoản tổng hợp trên localhost. | Tài khoản và lớp tổng hợp phát sinh trong MySQL staging. |
 
-`.env` của workspace chỉ tới schema `easyconnect`. Phiên chạy này đặt đích database riêng là `easyconnect_rust_staging` và dùng cổng 18091 để tránh tiến trình đang nghe 8091. MySQL 8.0.46 xác nhận hai migration SQLx sẵn có thành công. Phần đồng bộ này không yêu cầu migration mới.
+## Cập nhật sau khi có phiên giáo viên
 
-G1 rà soát các caller danh sách lớp, PWA, danh sách bài tập và điều hướng. G2 theo kết quả kiểm thử cục bộ. G3 còn các luồng Production sau đăng nhập và sandbox. G4 chưa thực hiện. CodeGraph không có index trong workspace Rust, nên truy vết dùng mã nguồn, Git, audit PHP và test. Hoàn tác bằng việc revert các thay đổi tương ứng trên nhánh và build lại frontend/backend.
+- Dùng `class_members` và `class_join_requests` theo cấu trúc PHP để liệt kê, duyệt và từ chối yêu cầu. Duyệt lời mời kiểm tra lại sĩ số. Form tạo lớp dùng `REQUIRE_APPROVAL`, tên trạng thái mà schema và API đang hiểu.
+- Giao bài, lọc theo lớp/học sinh, nộp văn bản và chấm qua các bảng `assignments`, `assignment_publications`, `assignment_publication_students` và `submissions`. Cập nhật lần giao chạy trong giao dịch và dùng khóa hiện hữu `(assignment_id, class_id)`.
+- Xem lại bài thi và phân tích giáo viên đọc cột `content` và `earned_score` của snapshot PHP. Chính sách công bố được dùng chung giữa nộp bài, xem lại và lịch sử. Route điểm trả `null` khi kết quả chưa công bố. Trang xem lại Vue đọc cùng API.
+- Tiếp tục lượt thi đọc `started_at` và `expires_at` dưới dạng `TIMESTAMP` có múi giờ. API giữ định dạng chuỗi cũ và trả lại đáp án đã lưu cùng thời hạn của lượt hiện tại.
+- Khung giáo viên trên điện thoại truy cập được toàn bộ mục chức năng. Chi tiết lớp dùng tab Bài giảng, Tài liệu và bảng điểm phân trang dựa trên API sẵn có.
+
+`.env` của workspace chỉ tới schema `easyconnect`. Phiên thử tiếp tục dùng schema `easyconnect_rust_staging` có sẵn và cổng 18091 để tránh tiến trình đang nghe 8091. MySQL 8.0.46 xác nhận hai migration SQLx sẵn có thành công. Cập nhật này giữ nguyên cả các file migration lẫn schema.
+
+Đối chiếu chỉ đọc `information_schema` kiểm tra 11 bảng và 145 cột trên mỗi schema `easyconnect` và `easyconnect_rust_staging`. Không có cột thiếu hoặc khác kiểu/nullable từ staging sang schema đang dùng.
+
+G1 rà soát caller lớp, bài tập, khảo thí và điều hướng. G2 theo kết quả kiểm thử cục bộ. G3 còn các luồng Production theo vai trò học sinh/quản trị và sandbox. G4 chưa thực hiện. CodeGraph không có index trong workspace Rust, nên truy vết dùng mã nguồn, Git, audit PHP và test. Hoàn tác bằng việc revert các thay đổi tương ứng trên nhánh và build lại frontend/backend.
