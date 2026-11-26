@@ -19,3 +19,7 @@
   background: linear-gradient(115deg, #eff6ff 0%, #e0f2fe 42%, #ebf4ff 78%, #f0fdfa 100%);
   border: 1px solid #bfdbfe;
 }
+
+.ec-public-copy {
+  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+}

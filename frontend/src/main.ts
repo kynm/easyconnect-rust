@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import { router } from './router'
 import './assets/tokens.css'
+import './services/install-device'
 
 const app = createApp(App)
 app.use(createPinia())

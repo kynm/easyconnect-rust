@@ -1,0 +1,66 @@
+/* Lucian UX/UI Prompt #044 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#044 */
+.ec-faq {
+  display: grid;
+  gap: 8px;
+    --ux-surface: #fff;
+    --ux-surface-2: #f1f5f9;
+    --ux-line: #e2e8f0;
+    --ux-line-2: #cbd5e1;
+    --ux-shadow-strong: rgb(15 23 42 / 22%);
+    --ux-ink: #0f172a;
+    --ux-ink-2: #475569;
+    --ux-accent: #2563eb;
+    --ux-ease: ease;
+    --ux-spring: cubic-bezier(.2, .65, .3, 1);
+}
+.ec-faq-item {
+  background: var(--ux-surface);
+  border-radius: 20px;
+  box-shadow: 0 0 0 1px var(--ux-line);
+  transition: box-shadow .5s var(--ux-ease), transform .5s var(--ux-spring);
+}
+.ec-faq-item[open] {
+  box-shadow: 0 0 0 1px var(--ux-line-2), 0 22px 40px -22px var(--ux-shadow-strong);
+  transform: translateY(-2px);
+}
+.ec-faq-item summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 58px;
+  padding: 10px 16px;
+  border-radius: inherit;
+  color: var(--ux-ink);
+  cursor: pointer;
+}
+.ec-faq-item summary::-webkit-details-marker { display: none; }
+.ec-faq-item summary:focus-visible { outline: 2px solid var(--ux-accent); outline-offset: 2px; }
+.ec-faq-item h2 { font-size: 1rem; font-weight: 680; }
+.ec-faq-item p { padding: 0 18px 16px; color: var(--ux-ink-2); line-height: 1.62; }
+.ec-faq-toggle {
+  position: relative;
+  flex: 0 0 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--ux-surface-2);
+  transition: background-color .35s var(--ux-ease), transform .45s var(--ux-spring);
+}
+.ec-faq-toggle::before, .ec-faq-toggle::after {
+  content: "";
+  position: absolute;
+  inset: calc(50% - 1px) auto auto calc(50% - 5.5px);
+  width: 11px;
+  height: 2px;
+  background: currentColor;
+  border-radius: 2px;
+  transition: transform .5s var(--ux-spring);
+}
+.ec-faq-toggle::after { transform: rotate(90deg); }
+.ec-faq-item[open] .ec-faq-toggle { background: var(--ux-accent); color: white; }
+.ec-faq-item[open] .ec-faq-toggle::after { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .ec-faq-item, .ec-faq-toggle, .ec-faq-toggle::after { transition: none; transform: none; }
+  .ec-faq-item[open] { transform: none; }
+  .ec-faq-toggle::after { transform: rotate(90deg); }
+}
