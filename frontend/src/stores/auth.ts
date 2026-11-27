@@ -59,11 +59,11 @@ export const useAuthStore = defineStore('auth', () => {
     return updated
   }
 
-  async function login(identifier: string, password: string, admin = false) {
+  async function login(identifier: string, password: string, admin = false, remember = false) {
     const endpoint = admin ? '/api/v1/admin/login' : '/api/v1/auth/login'
     const res = await apiRequest<{ user: AuthUser; csrf_token: string }>(endpoint, {
       method: 'POST',
-      body: JSON.stringify({ identifier, password })
+      body: JSON.stringify({ identifier, password, remember })
     })
     user.value = res.user
     csrfToken.value = res.csrf_token

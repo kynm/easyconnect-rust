@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use std::io::Cursor;
 use std::path::PathBuf;
+use subtle::ConstantTimeEq;
 use tokio::fs;
 use validator::Validate;
 
@@ -111,7 +112,8 @@ pub async fn admin_login(
         .get(USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.chars().take(500).collect::<String>());
-    let (cookie, resp) = create_session_and_cookie(&state, user.id, ua.as_deref()).await?;
+    let (cookie, resp) =
+        create_session_and_cookie(&state, user.id, ua.as_deref(), payload.remember).await?;
 
     record_audit(
         &state.db,
@@ -475,8 +477,9 @@ pub async fn recover_account_offline(
     }))))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct ForgotPasswordRequest {
+    #[validate(email, length(max = 191))]
     pub email: String,
 }
 
@@ -484,55 +487,91 @@ pub async fn forgot_password(
     State(state): State<AppState>,
     Json(payload): Json<ForgotPasswordRequest>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    let email = payload.email.trim().to_ascii_lowercase();
-    if !email.contains('@') {
-        return Err(AppError::Validation("Email không hợp lệ.".to_string()));
-    }
-
-    let exists: Option<u64> =
-        sqlx::query_scalar("SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1")
-            .bind(&email)
-            .fetch_optional(&state.db)
-            .await?;
-
-    if let Some(uid) = exists {
-        let mut raw = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut raw);
-        let token = hex::encode(raw);
-        let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
-
-        sqlx::query(
-            "INSERT INTO password_reset_tokens (email, token, created_at)
-             VALUES (?, ?, NOW())
-             ON DUPLICATE KEY UPDATE token = VALUES(token), created_at = NOW()",
-        )
-        .bind(&email)
-        .bind(&token_hash)
-        .execute(&state.db)
-        .await?;
-
-        record_audit(
-            &state.db,
-            Some(uid),
-            "PASSWORD_RESET_REQUESTED",
-            Some("User"),
-            Some(uid),
-            json!({ "email": email }),
-            None,
-            None,
-        )
-        .await;
-    }
-
-    Ok(Json(ApiResponse::ok(json!({
+    let payload = ForgotPasswordRequest {
+        email: payload.email.trim().to_ascii_lowercase(),
+    };
+    payload
+        .validate()
+        .map_err(|_| AppError::Validation("Email không hợp lệ.".into()))?;
+    let mail = state.config.smtp_mail.clone().ok_or_else(|| {
+        AppError::ServiceUnavailable("Hiện chưa thể gửi thư. Bạn có thể dùng mã khôi phục.".into())
+    })?;
+    let email = payload.email;
+    let response = Json(ApiResponse::ok(json!({
         "submitted": true,
-        "message": "Nếu email tồn tại trong hệ thống, hướng dẫn đặt lại mật khẩu đã được ghi nhận."
-    }))))
+        "message": "Nếu email đã được xác minh, hãy kiểm tra hộp thư để nhận liên kết đặt lại mật khẩu."
+    })));
+    let mut tx = state.db.begin().await?;
+    let Some(uid) = password_reset_user(&mut tx, &email).await? else {
+        return Ok(response);
+    };
+    let recently_sent: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM password_reset_tokens
+         WHERE email = ? AND created_at > NOW() - INTERVAL 60 SECOND)",
+    )
+    .bind(&email)
+    .fetch_one(&mut *tx)
+    .await?;
+    if recently_sent {
+        return Ok(response);
+    }
+
+    let mut raw = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut raw);
+    let token = hex::encode(raw);
+    let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+    sqlx::query(
+        "INSERT INTO password_reset_tokens (email, token, created_at)
+         VALUES (?, ?, NOW()) ON DUPLICATE KEY UPDATE token = VALUES(token), created_at = NOW()",
+    )
+    .bind(&email)
+    .bind(&token_hash)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    tokio::spawn(async move {
+        if mail
+            .send_password_reset(&state.config.app_url, &email, &token)
+            .await
+            .is_err()
+        {
+            tracing::warn!("password reset mail delivery failed");
+        } else {
+            record_audit(
+                &state.db,
+                Some(uid),
+                "PASSWORD_RESET_REQUESTED",
+                Some("User"),
+                Some(uid),
+                json!({}),
+                None,
+                None,
+            )
+            .await;
+        }
+    });
+    Ok(response)
+}
+
+async fn password_reset_user(
+    db: &mut sqlx::MySqlConnection,
+    email: &str,
+) -> AppResult<Option<u64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM users WHERE email = ? AND email_verified_at IS NOT NULL
+         AND status = 'ACTIVE' LIMIT 1 FOR UPDATE",
+    )
+    .bind(email)
+    .fetch_optional(db)
+    .await?)
 }
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct ResetPasswordRequest {
+    #[validate(length(max = 191))]
     pub email: String,
+    #[validate(length(min = 1, max = 128))]
     pub token: String,
     #[validate(length(min = 8, max = 128))]
     pub new_password: String,
@@ -547,7 +586,12 @@ pub async fn reset_password(
         .map_err(|e| AppError::Validation(e.to_string()))?;
 
     let email = payload.email.trim().to_ascii_lowercase();
-    let token_hash = hex::encode(Sha256::digest(payload.token.trim().as_bytes()));
+    let mut tx = state.db.begin().await?;
+    let invalid_link =
+        || AppError::Validation("Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.".into());
+    let uid = password_reset_user(&mut tx, &email)
+        .await?
+        .ok_or_else(invalid_link)?;
 
     #[derive(FromRow)]
     struct ResetRow {
@@ -555,35 +599,70 @@ pub async fn reset_password(
         created_at: Option<chrono::DateTime<Utc>>,
     }
     let row = sqlx::query_as::<_, ResetRow>(
-        "SELECT token, created_at FROM password_reset_tokens WHERE LOWER(email) = ? LIMIT 1",
+        "SELECT token, created_at FROM password_reset_tokens WHERE email = ? FOR UPDATE",
     )
     .bind(&email)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
-    .ok_or_else(|| {
-        AppError::Validation("Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.".to_string())
-    })?;
+    .ok_or_else(invalid_link)?;
 
     let expired = row
         .created_at
-        .map(|c| Utc::now().signed_duration_since(c) > Duration::minutes(60))
+        .map(|c| Utc::now().signed_duration_since(c) >= Duration::minutes(60))
         .unwrap_or(true);
-    if expired || row.token != token_hash {
-        return Err(AppError::Validation(
-            "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.".to_string(),
-        ));
+    if expired {
+        return Err(invalid_link());
     }
 
-    let pw_hash = hash_password(&payload.new_password).map_err(AppError::Internal)?;
-    sqlx::query("UPDATE users SET password = ?, updated_at = NOW() WHERE LOWER(email) = ?")
+    let pw_hash = tokio::task::spawn_blocking(move || {
+        let raw = payload.token.trim();
+        let token_hash = hex::encode(Sha256::digest(raw.as_bytes()));
+        if !bool::from(row.token.as_bytes().ct_eq(token_hash.as_bytes()))
+            && !verify_password(raw, &row.token)
+        {
+            return Err(invalid_link());
+        }
+        hash_password(&payload.new_password).map_err(AppError::Internal)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.into()))??;
+    sqlx::query("UPDATE users SET password = ?, remember_token = NULL, recovery_code_hash = NULL, updated_at = NOW() WHERE id = ?")
         .bind(&pw_hash)
-        .bind(&email)
-        .execute(&state.db)
+        .bind(uid)
+        .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM password_reset_tokens WHERE LOWER(email) = ?")
+    sqlx::query("DELETE FROM password_reset_tokens WHERE email = ?")
         .bind(&email)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM ec_sessions WHERE user_id = ?")
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM personal_access_tokens WHERE tokenable_id = ? AND tokenable_type IN (?, ?)",
+    )
+    .bind(uid)
+    .bind(r"App\Domain\Identity\Models\User")
+    .bind(r"App\Models\User")
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(uid),
+        "USER_PASSWORD_RECOVERED",
+        Some("User"),
+        Some(uid),
+        json!({}),
+        None,
+        None,
+    )
+    .await;
 
     Ok(Json(ApiResponse::ok(json!({ "reset": true }))))
 }

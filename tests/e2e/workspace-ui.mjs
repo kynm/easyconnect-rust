@@ -12,7 +12,7 @@ const browser = await puppeteer.launch({
   executablePath: process.env.BROWSER_BINARY ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   headless: true
 })
-const viewports = [[360, 800], [390, 844], [430, 932], [768, 1024], [1366, 768], [1920, 1080]]
+const viewports = [[360, 800], [375, 812], [390, 844], [430, 932], [768, 1024], [1366, 768], [1440, 900], [1920, 1080]]
 const out = resolve('target/visual-parity/workspace')
 const errors = []
 
@@ -46,8 +46,9 @@ try {
     let detailRoute
     if (role === 'TEACHER') {
       const classroom = await page.evaluate(async () => {
+        const session = await fetch('/api/v1/auth/session', { cache: 'no-store' })
         const response = await fetch('/api/v1/classes', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': session.headers.get('x-csrf-token') },
           body: JSON.stringify({ name: 'Lớp kiểm thử giao diện', subject: 'Toán', grade: '12' })
         })
         if (!response.ok) throw new Error(`Create class HTTP ${response.status}`)

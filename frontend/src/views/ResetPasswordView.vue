@@ -4,7 +4,9 @@ import { useRoute } from 'vue-router'
 import { apiRequest } from '../services/api'
 
 const route = useRoute()
-const email = ref(typeof route.query.email === 'string' ? route.query.email : '')
+const fragment = new URLSearchParams(route.hash.slice(1))
+const email = ref(fragment.get('email') ?? (typeof route.query.email === 'string' ? route.query.email : ''))
+const token = fragment.get('token') ?? String(route.params.token || '')
 const password = ref('')
 const confirmation = ref('')
 const error = ref('')
@@ -23,7 +25,7 @@ async function submit() {
       method: 'POST',
       body: JSON.stringify({
         email: email.value,
-        token: String(route.params.token || ''),
+        token,
         new_password: password.value
       })
     })

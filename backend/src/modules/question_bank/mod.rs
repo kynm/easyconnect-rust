@@ -2,7 +2,7 @@ use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rust_decimal::Decimal;
@@ -34,10 +34,15 @@ pub fn router() -> Router<AppState> {
             "/api/v1/exam-imports",
             get(list_exam_imports).post(stage_exam_import),
         )
-        .route("/api/v1/exam-imports/upload", post(upload_exam_import))
+        .route(
+            "/api/v1/exam-imports/upload",
+            post(upload_exam_import).layer(DefaultBodyLimit::max(21 * 1024 * 1024)),
+        )
         .route(
             "/api/v1/exam-imports/{public_id}",
-            get(show_exam_import).put(update_exam_import),
+            get(show_exam_import)
+                .put(update_exam_import)
+                .delete(delete_exam_import_draft),
         )
         .route(
             "/api/v1/exam-imports/{public_id}/commit",
@@ -155,13 +160,18 @@ pub async fn list_questions(
                 "bank_public_id không hợp lệ.".to_string(),
             ));
         }
-        sqlx::query_scalar(
-            "SELECT id FROM question_banks WHERE public_id = ? AND owner_teacher_id = ? LIMIT 1",
+        Some(
+            sqlx::query_scalar(
+                "SELECT id FROM question_banks WHERE public_id = ? AND owner_teacher_id = ?
+             AND (workspace_id = ? OR workspace_id IS NULL) LIMIT 1",
+            )
+            .bind(bank_pub)
+            .bind(auth.user_id)
+            .bind(auth.active_workspace_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy ngân hàng câu hỏi.".into()))?,
         )
-        .bind(bank_pub)
-        .bind(auth.user_id)
-        .fetch_optional(&state.db)
-        .await?
     } else {
         None
     };
@@ -200,6 +210,8 @@ pub struct OptionInput {
 #[derive(Debug, Deserialize, Validate, ToSchema)]
 pub struct CreateQuestionRequest {
     pub bank_public_id: Option<String>,
+    pub group_public_id: Option<String>,
+    pub blank_number: Option<u32>,
     pub question_type: String,
     #[validate(length(min = 1, max = 20000))]
     pub content: String,
@@ -234,13 +246,29 @@ pub async fn create_question(
             "Loại câu hỏi không hợp lệ.".to_string(),
         ));
     }
-    if matches!(
-        q_type.as_str(),
-        "SINGLE_CHOICE" | "MULTIPLE_CHOICE" | "TRUE_FALSE"
-    ) && (payload.options.len() < 2 || !payload.options.iter().any(|o| o.is_correct))
+    let count = payload.options.len();
+    let correct = payload
+        .options
+        .iter()
+        .filter(|option| option.is_correct)
+        .count();
+    let valid_options = match q_type.as_str() {
+        "SINGLE_CHOICE" => count >= 2 && correct == 1,
+        "MULTIPLE_CHOICE" => count >= 2 && correct >= 1,
+        "TRUE_FALSE" => count == 2 && correct == 1,
+        "FILL_BLANK" => count >= 1,
+        _ => count == 0,
+    };
+    if !valid_options
+        || count > 20
+        || payload.content.trim().is_empty()
+        || payload
+            .options
+            .iter()
+            .any(|option| option.content.trim().is_empty())
     {
         return Err(AppError::Validation(
-            "Câu hỏi trắc nghiệm phải có ít nhất 2 phương án và ít nhất 1 đáp án đúng.".to_string(),
+            "Kiểm tra nội dung câu hỏi, số phương án và đáp án đúng.".into(),
         ));
     }
 
@@ -251,10 +279,12 @@ pub async fn create_question(
             ));
         }
         let id = sqlx::query_scalar::<_, u64>(
-            "SELECT id FROM question_banks WHERE public_id = ? AND owner_teacher_id = ? LIMIT 1",
+            "SELECT id FROM question_banks WHERE public_id = ? AND owner_teacher_id = ?
+             AND (workspace_id = ? OR workspace_id IS NULL) LIMIT 1",
         )
         .bind(bank_pub)
         .bind(auth.user_id)
+        .bind(auth.active_workspace_id)
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| {
@@ -273,12 +303,66 @@ pub async fn create_question(
         .as_deref()
         .unwrap_or("MEDIUM")
         .to_ascii_uppercase();
+    if default_score < Decimal::new(1, 2)
+        || default_score > Decimal::new(99_999, 2)
+        || default_score.normalize().scale() > 2
+        || !matches!(difficulty.as_str(), "EASY" | "MEDIUM" | "HARD")
+    {
+        return Err(AppError::Validation(
+            "Điểm hoặc mức độ câu hỏi không hợp lệ.".into(),
+        ));
+    }
     let public_id = new_public_id();
 
     let mut tx = state.db.begin().await?;
+    let (group_id, group_order) = if let Some(group_public_id) = payload.group_public_id.as_deref()
+    {
+        if !is_valid_public_id(group_public_id) {
+            return Err(AppError::NotFound("Không tìm thấy nhóm câu hỏi.".into()));
+        }
+        let (group_id, kind, content): (u64, String, String) = sqlx::query_as(
+            "SELECT id, type, content FROM question_groups
+             WHERE public_id = ? AND owner_teacher_id = ? AND (workspace_id = ? OR workspace_id IS NULL) FOR UPDATE",
+        ).bind(group_public_id).bind(auth.user_id).bind(auth.active_workspace_id)
+            .fetch_optional(&mut *tx).await?
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy nhóm câu hỏi.".into()))?;
+        if kind == "CLOZE" {
+            let tokens = extract_cloze_tokens(&content)
+                .map_err(|_| AppError::Validation("Mã chỗ trống bị trùng.".into()))?;
+            let blank = payload
+                .blank_number
+                .filter(|number| tokens.contains(number))
+                .ok_or_else(|| {
+                    AppError::Validation("Chọn chỗ trống có trong nội dung nhóm.".into())
+                })?;
+            let already_assigned: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM questions WHERE question_group_id = ? AND blank_number = ?)",
+            ).bind(group_id).bind(blank).fetch_one(&mut *tx).await?;
+            if already_assigned {
+                return Err(AppError::Conflict("Chỗ trống đã có câu hỏi.".into()));
+            }
+        } else if payload.blank_number.is_some() {
+            return Err(AppError::Validation(
+                "Số chỗ trống chỉ dùng cho nhóm điền khuyết.".into(),
+            ));
+        }
+        let last_order: i64 = sqlx::query_scalar(
+            "SELECT CAST(COALESCE(MAX(group_order), 0) AS SIGNED) FROM questions WHERE question_group_id = ?",
+        )
+        .bind(group_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let next_order = u32::try_from(last_order + 1)
+            .map_err(|_| AppError::Conflict("Nhóm câu hỏi đã đạt giới hạn.".into()))?;
+        (Some(group_id), Some(next_order))
+    } else if payload.blank_number.is_some() {
+        return Err(AppError::Validation("Chọn nhóm cho chỗ trống.".into()));
+    } else {
+        (None, None)
+    };
     let res = sqlx::query(
-        "INSERT INTO questions (public_id, owner_teacher_id, workspace_id, question_bank_id, type, content, explanation, default_score, difficulty, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
+        "INSERT INTO questions (public_id, owner_teacher_id, workspace_id, question_bank_id, type, content, explanation, default_score, difficulty, question_group_id, group_order, blank_number, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
     )
     .bind(&public_id)
     .bind(auth.user_id)
@@ -289,6 +373,9 @@ pub async fn create_question(
     .bind(payload.explanation.as_deref())
     .bind(default_score)
     .bind(&difficulty)
+    .bind(group_id)
+    .bind(group_order)
+    .bind(payload.blank_number)
     .execute(&mut *tx)
     .await?;
     let q_id = res.last_insert_id();
@@ -333,10 +420,12 @@ pub async fn delete_question(
 
     let mut tx = state.db.begin().await?;
     let q_id: Option<u64> = sqlx::query_scalar(
-        "SELECT id FROM questions WHERE public_id = ? AND owner_teacher_id = ? FOR UPDATE",
+        "SELECT id FROM questions WHERE public_id = ? AND owner_teacher_id = ?
+         AND (workspace_id = ? OR workspace_id IS NULL) FOR UPDATE",
     )
     .bind(&public_id)
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&mut *tx)
     .await?;
 
@@ -546,8 +635,26 @@ pub async fn upload_exam_import(
     }
 
     let bytes = raw.ok_or_else(|| AppError::Validation("Thiếu trường `file`.".to_string()))?;
-    let parsed = parser::parse_exam_bytes(&filename, &bytes).map_err(AppError::Validation)?;
-    let source_hash = hex::encode(Sha256::digest(&bytes));
+    if !(1..=200).contains(&filename.trim().chars().count()) {
+        return Err(AppError::Validation(
+            "Tên tài liệu cần từ 1 đến 200 ký tự.".into(),
+        ));
+    }
+    let (parsed, filename, source_hash, source_bytes) = tokio::task::spawn_blocking(move || {
+        let mut parsed =
+            parser::parse_exam_bytes(&filename, &bytes).map_err(AppError::Validation)?;
+        for question in &mut parsed.questions {
+            question.answer_verified = false;
+        }
+        Ok::<_, AppError>((
+            parsed,
+            filename,
+            hex::encode(Sha256::digest(&bytes)),
+            bytes.len() as u64,
+        ))
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.into()))??;
     let public_id = new_public_id();
 
     let draft_json = json!({
@@ -570,7 +677,7 @@ pub async fn upload_exam_import(
     .bind(auth.user_id)
     .bind(&filename)
     .bind(&source_hash)
-    .bind(bytes.len() as u64)
+    .bind(source_bytes)
     .bind(sqlx::types::Json(&doc_json))
     .bind(sqlx::types::Json(&draft_json))
     .execute(&state.db)
@@ -607,10 +714,11 @@ pub async fn show_exam_import(
     }
     let row = sqlx::query_as::<_, Row>(
         "SELECT public_id, source_name, status, revision, draft, result
-         FROM exam_imports WHERE public_id = ? AND owner_teacher_id = ? LIMIT 1",
+         FROM exam_imports WHERE public_id = ? AND owner_teacher_id = ? AND workspace_id = ? AND status <> 'DELETED' LIMIT 1",
     )
     .bind(&public_id)
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy bản nhập đề.".to_string()))?;
@@ -629,6 +737,7 @@ pub async fn show_exam_import(
 pub struct UpdateExamImportRequest {
     pub quiz_title: String,
     pub questions: Vec<StagedImportQuestion>,
+    pub revision: Option<u32>,
 }
 
 pub async fn update_exam_import(
@@ -643,25 +752,30 @@ pub async fn update_exam_import(
             "Không tìm thấy bản nhập đề.".to_string(),
         ));
     }
-    let draft_json = json!({
-        "quiz_title": payload.quiz_title.trim(),
-        "questions": payload.questions
-    });
+    let title = payload.quiz_title.trim();
+    validate_draft(title, &payload.questions)?;
+    let mut tx = state.db.begin().await?;
     let affected = sqlx::query(
         "UPDATE exam_imports
-         SET draft = ?, revision = revision + 1, updated_at = NOW()
-         WHERE public_id = ? AND owner_teacher_id = ? AND status = 'DRAFT'",
+         SET draft = JSON_SET(draft, '$.quiz_title', ?, '$.questions', CAST(? AS JSON)),
+             revision = revision + 1, updated_at = NOW()
+         WHERE public_id = ? AND owner_teacher_id = ? AND workspace_id = ? AND status = 'DRAFT'
+           AND (? IS NULL OR revision = ?)",
     )
-    .bind(sqlx::types::Json(&draft_json))
+    .bind(title)
+    .bind(sqlx::types::Json(&payload.questions))
     .bind(&public_id)
     .bind(auth.user_id)
-    .execute(&state.db)
+    .bind(auth.active_workspace_id)
+    .bind(payload.revision)
+    .bind(payload.revision)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
 
     if affected == 0 {
         return Err(AppError::Conflict(
-            "Không thể cập nhật bản nháp đã commit hoặc không tồn tại.".to_string(),
+            "Bản nháp đã thay đổi, đã chốt hoặc không tồn tại. Vui lòng tải lại.".to_string(),
         ));
     }
 
@@ -669,10 +783,39 @@ pub async fn update_exam_import(
         "SELECT public_id, source_name, status, revision FROM exam_imports WHERE public_id = ? LIMIT 1",
     )
     .bind(&public_id)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     Ok(Json(ApiResponse::ok(row)))
+}
+
+async fn delete_exam_import_draft(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+    Query(query): Query<DraftRevision>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&public_id) {
+        return Err(AppError::NotFound("Không tìm thấy bản nhập đề.".into()));
+    }
+    let updated = sqlx::query(
+        "UPDATE exam_imports SET status = 'DELETED', draft = JSON_OBJECT(), document = JSON_OBJECT(),
+               revision = revision + 1, updated_at = NOW()
+         WHERE public_id = ? AND owner_teacher_id = ? AND workspace_id = ? AND status = 'DRAFT'
+           AND (? IS NULL OR revision = ?)",
+    )
+    .bind(&public_id).bind(auth.user_id).bind(auth.active_workspace_id)
+    .bind(query.revision).bind(query.revision).execute(&state.db).await?.rows_affected();
+    if updated == 0 {
+        return Err(AppError::Conflict(
+            "Bản nháp đã thay đổi, đã chốt hoặc không tồn tại.".into(),
+        ));
+    }
+    Ok(Json(ApiResponse::ok(
+        json!({"public_id": public_id, "status": "DELETED"}),
+    )))
 }
 
 pub async fn list_exam_imports(
@@ -683,10 +826,11 @@ pub async fn list_exam_imports(
     let rows = sqlx::query_as::<_, ExamImportSummaryDto>(
         "SELECT public_id, source_name, status, revision
          FROM exam_imports
-         WHERE owner_teacher_id = ? AND status != 'DELETED'
+         WHERE owner_teacher_id = ? AND workspace_id = ? AND status != 'DELETED'
          ORDER BY created_at DESC LIMIT 50",
     )
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(ApiResponse::ok(rows)))
@@ -718,16 +862,20 @@ pub struct StageExamImportRequest {
 pub async fn stage_exam_import(
     State(state): State<AppState>,
     auth: AuthContext,
-    Json(payload): Json<StageExamImportRequest>,
+    Json(mut payload): Json<StageExamImportRequest>,
 ) -> AppResult<Json<ApiResponse<ExamImportSummaryDto>>> {
     auth.require_role("teacher")?;
     let ws_id = auth.active_workspace_id.ok_or_else(|| {
         AppError::Forbidden("Không xác định được không gian làm việc hiện tại.".to_string())
     })?;
-    if payload.questions.is_empty() {
+    validate_draft(payload.quiz_title.trim(), &payload.questions)?;
+    if !(1..=200).contains(&payload.source_name.trim().chars().count()) {
         return Err(AppError::Validation(
-            "Bản nháp import phải chứa ít nhất 1 câu hỏi.".to_string(),
+            "Tên tài liệu cần từ 1 đến 200 ký tự.".into(),
         ));
+    }
+    for question in &mut payload.questions {
+        question.answer_verified = false;
     }
 
     let public_id = new_public_id();
@@ -760,11 +908,43 @@ pub async fn stage_exam_import(
     })))
 }
 
+#[derive(Deserialize)]
+pub struct DraftRevision {
+    revision: Option<u32>,
+}
+
+fn validate_draft(title: &str, questions: &[StagedImportQuestion]) -> AppResult<()> {
+    if !(1..=200).contains(&title.chars().count()) || !(1..=500).contains(&questions.len()) {
+        return Err(AppError::Validation(
+            "Nhập tiêu đề tối đa 200 ký tự và từ 1 đến 500 câu hỏi.".into(),
+        ));
+    }
+    for (index, question) in questions.iter().enumerate() {
+        if !(1..=20_000).contains(&question.content.trim().chars().count())
+            || question.options.len() > 20
+            || question.score < Decimal::new(1, 2)
+            || question.score > Decimal::from(100)
+            || question.score.normalize().scale() > 2
+            || question
+                .options
+                .iter()
+                .any(|option| !(1..=10_000).contains(&option.content.trim().chars().count()))
+        {
+            return Err(AppError::Validation(format!(
+                "Nội dung, lựa chọn hoặc số điểm câu {} không hợp lệ.",
+                index + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// EC-QUIZ-IMPORT-001: Atomic commit rejects any unverified answers; idempotent retry returns existing result.
 pub async fn commit_exam_import(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(public_id): Path<String>,
+    Query(query): Query<DraftRevision>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
     auth.require_role("teacher")?;
     if !is_valid_public_id(&public_id) {
@@ -779,18 +959,20 @@ pub async fn commit_exam_import(
     struct ImportRow {
         id: u64,
         workspace_id: u64,
+        revision: u32,
         status: String,
         draft: sqlx::types::Json<Value>,
         result: Option<sqlx::types::Json<Value>>,
     }
 
     let imp = sqlx::query_as::<_, ImportRow>(
-        "SELECT id, workspace_id, status, draft, result
+        "SELECT id, workspace_id, revision, status, draft, result
          FROM exam_imports
-         WHERE public_id = ? AND owner_teacher_id = ? FOR UPDATE",
+         WHERE public_id = ? AND owner_teacher_id = ? AND workspace_id = ? FOR UPDATE",
     )
     .bind(&public_id)
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy bản nhập đề.".to_string()))?;
@@ -803,6 +985,11 @@ pub async fn commit_exam_import(
                 .map(|j| j.0)
                 .unwrap_or_else(|| json!({ "status": "COMMITTED" })),
         )));
+    }
+    if imp.status != "DRAFT" || query.revision.is_some_and(|rev| rev != imp.revision) {
+        return Err(AppError::Conflict(
+            "Bản nháp đã thay đổi hoặc đã xóa. Vui lòng tải lại.".into(),
+        ));
     }
 
     let quiz_title = imp
@@ -821,15 +1008,20 @@ pub async fn commit_exam_import(
     )
     .map_err(|_| AppError::Validation("Dữ liệu bản nháp không hợp lệ.".to_string()))?;
 
-    if questions.is_empty() {
-        return Err(AppError::Validation(
-            "Bản nháp không có câu hỏi nào.".to_string(),
-        ));
-    }
+    validate_draft(&quiz_title, &questions)?;
 
     // EC-QUIZ-IMPORT-001: Block commit if ANY question lacks teacher answer confirmation
     for (idx, q) in questions.iter().enumerate() {
-        if !q.answer_verified || !q.options.iter().any(|o| o.is_correct) {
+        let correct = q.options.iter().filter(|option| option.is_correct).count();
+        let valid_answers = match q.question_type.to_ascii_uppercase().as_str() {
+            "SINGLE_CHOICE" => q.options.len() >= 2 && correct == 1,
+            "TRUE_FALSE" => q.options.len() == 2 && correct == 1,
+            "MULTIPLE_CHOICE" => q.options.len() >= 2 && correct > 0,
+            "FILL_BLANK" => !q.options.is_empty() && correct == q.options.len(),
+            "SHORT_ANSWER" | "ESSAY" => q.options.is_empty(),
+            _ => false,
+        };
+        if !q.answer_verified || !valid_answers {
             return Err(AppError::Validation(format!(
                 "Câu {} chưa được giáo viên xác nhận đáp án đúng (EC-QUIZ-IMPORT-001).",
                 idx + 1
@@ -838,6 +1030,11 @@ pub async fn commit_exam_import(
     }
 
     let total_score: Decimal = questions.iter().map(|q| q.score).sum();
+    if total_score > Decimal::new(99_999, 2) {
+        return Err(AppError::Validation(
+            "Tổng điểm đề thi tối đa 999,99.".into(),
+        ));
+    }
     let quiz_pub = new_public_id();
     let quiz_res = sqlx::query(
         "INSERT INTO quizzes (public_id, owner_teacher_id, workspace_id, title, default_duration, total_score, status, creation_mode, created_at, updated_at)

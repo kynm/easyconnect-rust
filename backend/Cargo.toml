@@ -53,6 +53,9 @@ utoipa-swagger-ui = { version = "9", features = ["axum"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 validator = { version = "0.20", features = ["derive"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
+hickory-resolver = "0.25.2"
+sad-web-push = { version = "0.12.0", default-features = false }
 
 [dev-dependencies]
 http-body-util = "0.1"

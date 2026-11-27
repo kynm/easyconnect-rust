@@ -19,6 +19,9 @@ pub enum AppError {
     #[error("forbidden: {0}")]
     Forbidden(String),
 
+    #[error("invalid session CSRF token")]
+    InvalidCsrf,
+
     #[error("bad gateway: {0}")]
     BadGateway(String),
 
@@ -63,6 +66,11 @@ impl AppError {
             ),
             Self::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", msg.clone()),
             Self::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN", msg.clone()),
+            Self::InvalidCsrf => (
+                StatusCode::FORBIDDEN,
+                "INVALID_CSRF_TOKEN",
+                "Yêu cầu xác thực phiên không hợp lệ. Vui lòng tải lại trang.".into(),
+            ),
             Self::BadGateway(msg) => (StatusCode::BAD_GATEWAY, "BAD_GATEWAY", msg.clone()),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, "NOT_FOUND", msg.clone()),
             Self::Conflict(msg) => (StatusCode::CONFLICT, "CONFLICT", msg.clone()),

@@ -42,6 +42,10 @@ pub fn extra_router() -> Router<AppState> {
             post(reject_join_request),
         )
         .route(
+            "/api/v1/classes/{public_id}/students/{student_public_id}/remove",
+            post(remove_student),
+        )
+        .route(
             "/api/v1/classes/{public_id}/comments",
             get(list_student_comments).post(create_student_comment),
         )
@@ -55,6 +59,63 @@ pub fn extra_router() -> Router<AppState> {
             "/api/v1/learning/results/{class_public_id}",
             get(learning_results_by_class),
         )
+}
+
+async fn remove_student(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((public_id, student_public_id)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&public_id) || !is_valid_public_id(&student_public_id) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy lớp hoặc học sinh.".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    let class_id: u64 = sqlx::query_scalar(
+        "SELECT c.id FROM classes c
+         WHERE c.public_id = ? AND (c.workspace_id = ? OR c.workspace_id IS NULL)
+           AND (c.owner_teacher_id = ? OR EXISTS(
+               SELECT 1 FROM class_members m WHERE m.class_id = c.id AND m.user_id = ?
+                AND m.status = 'ACTIVE' AND m.role IN ('TEACHER','ASSISTANT')
+           )) FOR UPDATE",
+    )
+    .bind(&public_id)
+    .bind(auth.active_workspace_id)
+    .bind(auth.user_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::Forbidden("Bạn không có quyền quản lý học sinh của lớp.".into()))?;
+    let changed = sqlx::query(
+        "UPDATE class_members m JOIN users u ON u.id = m.user_id
+         SET m.status = 'REMOVED', m.updated_at = NOW()
+         WHERE m.class_id = ? AND u.public_id = ? AND m.role = 'STUDENT' AND m.status = 'ACTIVE'",
+    )
+    .bind(class_id)
+    .bind(&student_public_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        return Err(AppError::NotFound(
+            "Học sinh hiện không là thành viên đang học của lớp.".into(),
+        ));
+    }
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "CLASS_MEMBER_REMOVE",
+        Some("Classroom"),
+        Some(class_id),
+        json!({"student_public_id": student_public_id}),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(json!({"removed": true}))))
 }
 
 async fn ensure_teacher_owns_or_staff(

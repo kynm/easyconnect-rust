@@ -1,6 +1,6 @@
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
-use crate::modules::administration::csv_safe_cell;
+use crate::modules::administration::{csv_safe_cell, require_subscription_admin};
 use crate::modules::auth::AuthContext;
 use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
@@ -96,7 +96,11 @@ pub async fn upsert_admin_plan(
     auth: AuthContext,
     Json(payload): Json<UpsertPlanRequest>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    require_admin(&auth)?;
+    if !matches!(auth.default_role.as_deref(), Some("SUPER_ADMIN" | "ADMIN")) {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền sửa gói dịch vụ.".into(),
+        ));
+    }
     let code = payload.code.trim().to_ascii_lowercase();
     if code.len() < 2 || payload.name.trim().len() < 2 {
         return Err(AppError::Validation(
@@ -201,7 +205,7 @@ pub async fn reject_admin_order(
     Path(public_id): Path<String>,
     Json(payload): Json<RejectOrderRequest>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    require_admin(&auth)?;
+    require_subscription_admin(&auth)?;
     if !is_valid_public_id(&public_id) {
         return Err(AppError::NotFound("Không tìm thấy đơn hàng.".to_string()));
     }
@@ -215,7 +219,7 @@ pub async fn reject_admin_order(
     let affected = sqlx::query(
         "UPDATE easyconnect_orders
          SET order_status = 'REJECTED', payment_status = 'FAILED', rejected_by = ?, rejected_at = NOW(), rejection_reason = ?, updated_at = NOW()
-         WHERE public_id = ? AND order_status = 'PENDING'",
+         WHERE public_id = ? AND LOWER(order_status) IN ('pending', 'pending_approval')",
     )
     .bind(auth.user_id)
     .bind(reason)
@@ -388,16 +392,37 @@ pub async fn assign_administrator(
         return Err(AppError::Validation("Vai trò không hợp lệ.".to_string()));
     }
 
-    let affected =
-        sqlx::query("UPDATE users SET default_role = ?, updated_at = NOW() WHERE public_id = ?")
-            .bind(&role)
-            .bind(&payload.user_public_id)
-            .execute(&state.db)
-            .await?
-            .rows_affected();
-    if affected == 0 {
-        return Err(AppError::NotFound("Không tìm thấy người dùng.".to_string()));
+    let mut tx = state.db.begin().await?;
+    let active_super_admins: Vec<u64> = sqlx::query_scalar(
+        "SELECT id FROM users WHERE default_role = 'SUPER_ADMIN' AND status = 'ACTIVE' ORDER BY id FOR UPDATE",
+    ).fetch_all(&mut *tx).await?;
+    if !active_super_admins.contains(&auth.user_id) {
+        return Err(AppError::Forbidden(
+            "Quyền SUPER_ADMIN của bạn đã thay đổi.".into(),
+        ));
     }
+    let (target_id, old_role): (u64, Option<String>) =
+        sqlx::query_as("SELECT id, default_role FROM users WHERE public_id = ? FOR UPDATE")
+            .bind(&payload.user_public_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy người dùng.".into()))?;
+    if role != "SUPER_ADMIN" && active_super_admins.as_slice() == [target_id] {
+        return Err(AppError::Conflict(
+            "Không thể hạ quyền Super Admin đang hoạt động cuối cùng.".into(),
+        ));
+    }
+    if old_role.as_deref() == Some(role.as_str()) {
+        return Ok(Json(ApiResponse::ok(
+            json!({ "updated": false, "role": role }),
+        )));
+    }
+    sqlx::query("UPDATE users SET default_role = ?, updated_at = NOW() WHERE id = ?")
+        .bind(&role)
+        .bind(target_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
 
     record_audit(
         &state.db,
@@ -405,7 +430,7 @@ pub async fn assign_administrator(
         "ADMIN_ROLE_UPDATED",
         Some("User"),
         None,
-        json!({ "target_public_id": payload.user_public_id, "new_role": role }),
+        json!({ "target_public_id": payload.user_public_id, "old_role": old_role, "new_role": role }),
         None,
         None,
     )
@@ -430,12 +455,20 @@ pub async fn broadcast_notification(
     auth: AuthContext,
     Json(payload): Json<BroadcastNotificationRequest>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    require_admin(&auth)?;
+    if !matches!(
+        auth.default_role.as_deref(),
+        Some("SUPER_ADMIN" | "ADMIN" | "SUPPORT_ADMIN")
+    ) {
+        return Err(AppError::Forbidden(
+            "Vai trò hiện tại không được gửi thông báo.".into(),
+        ));
+    }
     let title = payload.title.trim();
     let body = payload.body.trim();
-    if title.is_empty() || body.is_empty() {
+    if !(1..=200).contains(&title.chars().count()) || !(1..=20_000).contains(&body.chars().count())
+    {
         return Err(AppError::Validation(
-            "Tiêu đề và nội dung thông báo không được trống.".to_string(),
+            "Tiêu đề tối đa 200 ký tự và nội dung tối đa 20.000 ký tự.".to_string(),
         ));
     }
 
@@ -449,6 +482,13 @@ pub async fn broadcast_notification(
         .as_deref()
         .unwrap_or("NORMAL")
         .to_ascii_uppercase();
+    if !matches!(target.as_str(), "ALL" | "TEACHER" | "STUDENT")
+        || !matches!(priority.as_str(), "LOW" | "NORMAL" | "HIGH" | "URGENT")
+    {
+        return Err(AppError::Validation(
+            "Nhóm người nhận hoặc độ ưu tiên không hợp lệ.".into(),
+        ));
+    }
 
     let recipient_ids: Vec<u64> = match target.as_str() {
         "TEACHER" | "STUDENT" => {
@@ -495,6 +535,9 @@ pub async fn broadcast_notification(
         .bind(uid)
         .execute(&mut *tx)
         .await?;
+    }
+    if crate::modules::notifications::web_push::configuration(&state.config).is_some() {
+        crate::modules::notifications::web_push::enqueue(&mut tx, notif_id).await?;
     }
     tx.commit().await?;
 

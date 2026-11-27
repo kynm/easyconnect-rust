@@ -12,6 +12,7 @@ const route = useRoute()
 
 const identifier = ref('')
 const password = ref('')
+const remember = ref(false)
 const error = ref<string | null>(null)
 const submitting = ref(false)
 const googlePending = ref(false)
@@ -20,7 +21,7 @@ async function onSubmit() {
   error.value = null
   submitting.value = true
   try {
-    const user = await auth.login(identifier.value, password.value)
+    const user = await auth.login(identifier.value, password.value, false, remember.value)
     if (user.is_admin) {
       await router.push('/admin/dashboard')
       return
@@ -61,6 +62,10 @@ async function onGoogleLogin() {
     <form class="space-y-4" @submit.prevent="onSubmit">
       <AuthField id="identifier" v-model="identifier" label="Tên đăng nhập hoặc Email" placeholder="Tên đăng nhập hoặc email đã xác minh" autocomplete="username" autofocus required />
       <AuthField id="password" v-model="password" label="Mật khẩu" type="password" placeholder="••••••••" autocomplete="current-password" required />
+      <label class="flex min-h-[44px] items-center gap-2 text-sm text-slate-700">
+        <input v-model="remember" type="checkbox" />
+        Ghi nhớ đăng nhập trong 30 ngày
+      </label>
       <button type="submit" :disabled="submitting" class="ec-auth-submit">
         {{ submitting ? 'Đang đăng nhập...' : 'Đăng nhập' }}
       </button>

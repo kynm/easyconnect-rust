@@ -13,8 +13,11 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 use validator::Validate;
 
+mod sub_items;
+
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(sub_items::router())
         .route("/api/v1/schedules", get(student_weekly_schedules))
         .route(
             "/api/v1/classes/{class_public_id}/roadmap",
@@ -162,7 +165,7 @@ pub async fn create_roadmap_phase(
         .validate()
         .map_err(|e| AppError::Validation(e.to_string()))?;
 
-    let class_id = require_class_staff(&state, auth.user_id, &class_public_id).await?;
+    let class_id = require_class_staff(&state, &auth, &class_public_id).await?;
     let next_order: i32 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM class_roadmaps WHERE class_id = ?",
     )
@@ -228,8 +231,9 @@ pub async fn student_my_roadmap_progress(
     })?;
 
     let assigned_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM roadmap_sub_item_students
-         WHERE class_id = ? AND student_id = ? AND is_exempted = 0",
+        "SELECT COUNT(*) FROM roadmap_sub_item_students s
+         JOIN class_roadmap_sub_items i ON i.id = s.sub_item_id AND i.class_id = s.class_id AND i.is_active = 1
+         WHERE s.class_id = ? AND s.student_id = ? AND s.is_exempted = 0",
     )
     .bind(class_id)
     .bind(auth.user_id)
@@ -238,7 +242,8 @@ pub async fn student_my_roadmap_progress(
 
     let achieved_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM roadmap_sub_item_evaluations e
-         JOIN roadmap_sub_item_students s ON s.sub_item_id = e.sub_item_id AND s.student_id = e.student_id AND s.is_exempted = 0
+         JOIN roadmap_sub_item_students s ON s.sub_item_id = e.sub_item_id AND s.class_id = e.class_id AND s.student_id = e.student_id AND s.is_exempted = 0
+         JOIN class_roadmap_sub_items i ON i.id = s.sub_item_id AND i.class_id = s.class_id AND i.is_active = 1
          WHERE e.class_id = ? AND e.student_id = ? AND e.is_published = 1
            AND e.status IN ('ACHIEVED', 'EXCELLENT', 'COMPLETED')",
     )
@@ -289,11 +294,30 @@ pub async fn evaluate_sub_item(
         ));
     }
 
-    let class_id = require_class_staff(&state, auth.user_id, &class_public_id).await?;
+    let status_upper = payload.status.trim().to_ascii_uppercase();
+    if !matches!(
+        status_upper.as_str(),
+        "NOT_ASSESSED" | "ACHIEVED" | "EXCELLENT" | "NEEDS_PRACTICE" | "EXEMPTED" | "COMPLETED"
+    ) || payload.score.is_some_and(|score| {
+        score < Decimal::ZERO || score > Decimal::new(99_999, 2) || score.normalize().scale() > 2
+    }) || payload
+        .feedback
+        .as_ref()
+        .is_some_and(|value| value.chars().count() > 2000)
+        || payload
+            .change_reason
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > 255)
+    {
+        return Err(AppError::Validation(
+            "Kiểm tra trạng thái, điểm và nội dung đánh giá.".into(),
+        ));
+    }
+    let class_id = require_class_staff(&state, &auth, &class_public_id).await?;
     let mut tx = state.db.begin().await?;
 
     let sub_item_id: u64 = sqlx::query_scalar(
-        "SELECT id FROM class_roadmap_sub_items WHERE public_id = ? AND class_id = ? FOR UPDATE",
+        "SELECT id FROM class_roadmap_sub_items WHERE public_id = ? AND class_id = ? AND is_active = 1 FOR UPDATE",
     )
     .bind(&sub_item_public_id)
     .bind(class_id)
@@ -304,13 +328,15 @@ pub async fn evaluate_sub_item(
     let student_id: u64 = sqlx::query_scalar(
         "SELECT u.id FROM users u
          JOIN class_members cm ON cm.user_id = u.id AND cm.class_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE'
-         WHERE u.public_id = ? LIMIT 1",
+         JOIN roadmap_sub_item_students s ON s.sub_item_id = ? AND s.class_id = cm.class_id AND s.student_id = u.id
+         WHERE u.public_id = ? LIMIT 1 FOR UPDATE",
     )
     .bind(class_id)
+    .bind(sub_item_id)
     .bind(&payload.student_public_id)
     .fetch_optional(&mut *tx)
     .await?
-    .ok_or_else(|| AppError::Forbidden("Học sinh không còn hoạt động trong lớp này.".to_string()))?;
+    .ok_or_else(|| AppError::Forbidden("Mục chưa được giao cho học sinh đang hoạt động trong lớp này.".to_string()))?;
 
     #[derive(FromRow)]
     struct ExistingEval {
@@ -328,7 +354,6 @@ pub async fn evaluate_sub_item(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let status_upper = payload.status.trim().to_ascii_uppercase();
     let is_pub = i8::from(payload.is_published.unwrap_or(true));
     let overwrite = payload.overwrite_custom.unwrap_or(false);
 
@@ -397,6 +422,15 @@ pub async fn evaluate_sub_item(
     .execute(&mut *tx)
     .await?;
 
+    if is_pub != 0 {
+        sqlx::query("UPDATE roadmap_sub_item_students SET is_exempted = ?, updated_at = NOW() WHERE sub_item_id = ? AND student_id = ?")
+            .bind(status_upper == "EXEMPTED")
+            .bind(sub_item_id)
+            .bind(student_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
     tx.commit().await?;
 
     Ok(Json(ApiResponse::ok(json!({
@@ -434,7 +468,7 @@ pub async fn class_gradebook(
         return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
     }
 
-    let class_id = require_class_staff(&state, auth.user_id, &class_public_id).await?;
+    let class_id = require_class_staff(&state, &auth, &class_public_id).await?;
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(25).clamp(1, 100);
     let offset = (page - 1) * per_page;
@@ -487,18 +521,20 @@ pub async fn class_gradebook(
 
 async fn require_class_staff(
     state: &AppState,
-    user_id: u64,
+    auth: &AuthContext,
     class_public_id: &str,
 ) -> AppResult<u64> {
     let class_id: Option<u64> = sqlx::query_scalar(
         "SELECT c.id FROM classes c
          LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
-         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
+         WHERE c.public_id = ? AND (c.workspace_id = ? OR c.workspace_id IS NULL)
+           AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
          LIMIT 1",
     )
-    .bind(user_id)
+    .bind(auth.user_id)
     .bind(class_public_id)
-    .bind(user_id)
+    .bind(auth.active_workspace_id)
+    .bind(auth.user_id)
     .fetch_optional(&state.db)
     .await?;
 

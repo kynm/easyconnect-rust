@@ -1,11 +1,59 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { beginGoogleLogin } from '../services/api'
+import { disableWebPush } from '../services/webPush'
+import { useAuthStore } from '../stores/auth'
 
+const auth = useAuthStore()
+const router = useRouter()
 const mobileMenuOpen = ref(false)
 const mobileToggle = ref<HTMLButtonElement>()
+const accountMenuOpen = ref(false)
+const accountToggle = ref<HTMLButtonElement>()
+const role = computed(() => auth.user?.active_workspace_role ?? auth.user?.default_role)
+const isTeacher = computed(() => role.value?.toLowerCase() === 'teacher')
+const accountPath = computed(() => isTeacher.value ? '/teacher/settings' :
+  role.value?.toLowerCase() === 'student' ? '/student/account' : '/account/security')
 const googleError = ref('')
 const googlePending = ref(false)
+
+onMounted(() => {
+  if (!auth.loaded) void auth.fetchSession()
+})
+
+function toggleAccountMenu() {
+  mobileMenuOpen.value = false
+  accountMenuOpen.value = !accountMenuOpen.value
+}
+
+function toggleMobileMenu() {
+  accountMenuOpen.value = false
+  mobileMenuOpen.value = !mobileMenuOpen.value
+}
+
+function closeOnEscape() {
+  if (accountMenuOpen.value) {
+    accountMenuOpen.value = false
+    accountToggle.value?.focus()
+  } else {
+    closeMobileMenu()
+  }
+}
+
+function closeAccountOnFocusOut(event: FocusEvent) {
+  if (event.currentTarget instanceof HTMLElement &&
+      !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+    accountMenuOpen.value = false
+  }
+}
+
+async function logout() {
+  if (auth.user) await disableWebPush(auth.user.public_id).catch(() => {})
+  await auth.logout()
+  accountMenuOpen.value = false
+  await router.push('/login')
+}
 
 function closeMobileMenu() {
   if (mobileMenuOpen.value) {
@@ -28,7 +76,7 @@ async function loginWithGoogle() {
 </script>
 
 <template>
-  <header class="bg-white/95 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-50 transition-all duration-200" id="main-header" @keydown.esc="closeMobileMenu">
+  <header class="bg-white/95 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-50 transition-all duration-200" id="main-header" @keydown.esc="closeOnEscape">
         <div class="ec-home-header max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between">
 
             <RouterLink to="/" class="flex items-center gap-3 group focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-xl" aria-label="EasyConnect - Trang chủ">
@@ -49,8 +97,25 @@ async function loginWithGoogle() {
                 <a href="#faq" class="hover:text-blue-600 transition-colors">Hỏi đáp</a>
             </nav>
 
-            <div class="flex items-center gap-3">
+            <div class="flex items-center gap-2 sm:gap-3">
+                <div v-if="auth.user" class="relative" @focusout="closeAccountOnFocusOut">
+                    <button ref="accountToggle" type="button" aria-label="Menu tài khoản"
+                        aria-controls="home-account-panel" :aria-expanded="accountMenuOpen"
+                        class="flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-blue-600"
+                        @click="toggleAccountMenu">
+                        <span aria-hidden="true" class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-blue-50 font-bold text-blue-700">{{ auth.user.name.trim().slice(0, 1).toUpperCase() }}</span>
+                        <span class="hidden max-w-32 truncate sm:inline">{{ auth.user.name }}</span>
+                    </button>
+                    <div v-show="accountMenuOpen" id="home-account-panel"
+                        class="absolute right-0 top-full mt-2 w-56 max-w-[calc(100vw-5rem)] rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-700 shadow-lg">
+                        <a href="/app" class="flex min-h-11 items-center rounded-lg px-3 font-semibold hover:bg-blue-50">Không gian làm việc</a>
+                        <RouterLink :to="accountPath" class="flex min-h-11 items-center rounded-lg px-3 font-semibold hover:bg-blue-50">Cài đặt &amp; Tài khoản</RouterLink>
+                        <RouterLink to="/huong-dan-cai-dat" class="flex min-h-11 items-center rounded-lg px-3 hover:bg-blue-50">Cài EasyConnect lên điện thoại</RouterLink>
+                        <button type="button" class="flex min-h-11 w-full items-center rounded-lg px-3 text-left font-semibold text-red-700 hover:bg-red-50" @click="logout">Đăng xuất</button>
+                    </div>
+                </div>
 
+                <template v-else>
                     <button type="button" :disabled="googlePending" @click="loginWithGoogle" class="hidden sm:inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-xl shadow-xs transition-all hover:border-slate-400 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600">
                         <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                             <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
@@ -64,8 +129,9 @@ async function loginWithGoogle() {
                         <span>Bắt đầu ngay</span>
                         <svg class="w-4 h-4 ml-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
                     </RouterLink>
+                </template>
 
-                <button ref="mobileToggle" type="button" @click="mobileMenuOpen = !mobileMenuOpen" class="lg:hidden p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 focus:outline-none" :aria-label="mobileMenuOpen ? 'Đóng menu điều hướng' : 'Mở menu điều hướng'" :aria-expanded="mobileMenuOpen" aria-controls="public-mobile-navigation">
+                <button ref="mobileToggle" type="button" @click="toggleMobileMenu" class="lg:hidden p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 focus:outline-none" :aria-label="mobileMenuOpen ? 'Đóng menu điều hướng' : 'Mở menu điều hướng'" :aria-expanded="mobileMenuOpen" aria-controls="public-mobile-navigation">
                     <svg v-if="!mobileMenuOpen" class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
                     <svg v-else class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                 </button>
@@ -85,7 +151,7 @@ async function loginWithGoogle() {
             <RouterLink to="/gioi-thieu" class="block px-3 py-2 rounded-xl text-base font-semibold text-slate-700 hover:bg-slate-50">Giới thiệu EasyConnect</RouterLink>
             <a href="#faq" @click="mobileMenuOpen = false" class="block px-3 py-2 rounded-xl text-base font-semibold text-slate-700 hover:bg-slate-50">Hỏi đáp (FAQ)</a>
 
-            <div class="pt-3 border-t border-slate-100 space-y-2">
+            <div v-if="!auth.user" class="pt-3 border-t border-slate-100 space-y-2">
               <RouterLink to="/login" class="flex min-h-[44px] items-center justify-center rounded-xl bg-blue-600 px-4 font-bold text-white hover:bg-blue-700">Bắt đầu ngay</RouterLink>
                                     <button type="button" :disabled="googlePending" @click="loginWithGoogle" class="flex items-center justify-center gap-2.5 w-full px-4 py-2.5 text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-xl shadow-xs transition-colors">
                         <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">

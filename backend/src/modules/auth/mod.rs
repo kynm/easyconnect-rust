@@ -4,10 +4,11 @@ use crate::security::audit::record_audit;
 use crate::security::password::{hash_password, needs_rehash, verify_password};
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::extract::{FromRequestParts, OptionalFromRequestParts, Path, State};
-use axum::http::header::{AUTHORIZATION, USER_AGENT};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, USER_AGENT};
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::{Duration, Utc};
 use rand::RngCore;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
+use subtle::ConstantTimeEq;
 use utoipa::ToSchema;
 use validator::Validate;
 
@@ -91,8 +93,13 @@ struct SessionRow {
     user_id: Option<u64>,
     active_workspace_public_id: Option<String>,
     active_workspace_role: Option<String>,
-    expires_at: chrono::NaiveDateTime,
+    csrf_token: String,
 }
+
+const CSRF_HEADER: &str = "x-csrf-token";
+
+#[derive(Clone)]
+pub struct SessionCsrf(String);
 
 impl FromRequestParts<AppState> for AuthContext {
     type Rejection = AppError;
@@ -107,7 +114,7 @@ impl FromRequestParts<AppState> for AuthContext {
             let sid = cookie.value();
             if sid.len() == 64
                 && let Some(sess) = sqlx::query_as::<_, SessionRow>(
-                    "SELECT id, user_id, active_workspace_public_id, active_workspace_role, expires_at
+                    "SELECT id, user_id, active_workspace_public_id, active_workspace_role, csrf_token
                      FROM ec_sessions WHERE id = ? AND expires_at > UTC_TIMESTAMP() LIMIT 1",
                 )
                 .bind(sid)
@@ -115,7 +122,14 @@ impl FromRequestParts<AppState> for AuthContext {
                 .await?
                 && let Some(uid) = sess.user_id
             {
-                let _ = sess.expires_at;
+                if !parts.method.is_safe()
+                    && !parts.headers.get(CSRF_HEADER).is_some_and(|header| {
+                        bool::from(header.as_bytes().ct_eq(sess.csrf_token.as_bytes()))
+                    })
+                {
+                    return Err(AppError::InvalidCsrf);
+                }
+                parts.extensions.insert(SessionCsrf(sess.csrf_token));
                 return build_auth_context(
                     state,
                     uid,
@@ -280,6 +294,8 @@ pub struct LoginRequest {
     pub identifier: String,
     #[validate(length(min = 1, max = 128))]
     pub password: String,
+    #[serde(default)]
+    pub remember: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -306,16 +322,22 @@ fn generate_hex_32() -> String {
     hex::encode(bytes)
 }
 
-fn build_session_cookie(state: &AppState, sid: String) -> Cookie<'static> {
+fn login_session_minutes(state: &AppState, remember: bool) -> i64 {
+    if remember {
+        30 * 24 * 60
+    } else {
+        state.config.session_lifetime_minutes
+    }
+}
+
+fn build_session_cookie(state: &AppState, sid: String, lifetime_minutes: i64) -> Cookie<'static> {
     let mut cookie = Cookie::new(state.config.session_cookie_name.clone(), sid);
     cookie.set_http_only(true);
     cookie.set_secure(state.config.session_cookie_secure);
     cookie.set_same_site(SameSite::Lax);
     cookie.set_path("/");
     // Host-only cookie (Domain intentionally omitted — fixes SEC-GAP-02 shared .easycheck.io.vn cookie)
-    cookie.set_max_age(time::Duration::minutes(
-        state.config.session_lifetime_minutes,
-    ));
+    cookie.set_max_age(time::Duration::minutes(lifetime_minutes));
     cookie
 }
 
@@ -401,7 +423,8 @@ pub async fn login(
     let sid = generate_hex_32();
     let csrf_token = generate_hex_32();
     let now = Utc::now().naive_utc();
-    let expires_at = now + Duration::minutes(state.config.session_lifetime_minutes);
+    let lifetime_minutes = login_session_minutes(&state, payload.remember);
+    let expires_at = now + Duration::minutes(lifetime_minutes);
     let ua = headers
         .get(USER_AGENT)
         .and_then(|v| v.to_str().ok())
@@ -437,7 +460,7 @@ pub async fn login(
     )
     .await;
 
-    let cookie = build_session_cookie(&state, sid);
+    let cookie = build_session_cookie(&state, sid, lifetime_minutes);
     let dto = to_user_dto(&auth_ctx);
     Ok((
         jar.add(cookie),
@@ -663,7 +686,7 @@ pub async fn register(
         active_workspace_role: Some(role_upper.to_ascii_lowercase()),
     };
 
-    let cookie = build_session_cookie(&state, sid);
+    let cookie = build_session_cookie(&state, sid, state.config.session_lifetime_minutes);
     Ok((
         jar.add(cookie),
         Json(ApiResponse::ok(RegisterResponse {
@@ -695,8 +718,18 @@ pub async fn logout(
 }
 
 #[utoipa::path(get, path = "/api/v1/auth/session", responses((status = 200, body = ApiResponse<AuthUserDto>)))]
-pub async fn session_info(auth: AuthContext) -> Json<ApiResponse<AuthUserDto>> {
-    Json(ApiResponse::ok(to_user_dto(&auth)))
+pub async fn session_info(
+    auth: AuthContext,
+    csrf: Option<Extension<SessionCsrf>>,
+) -> (HeaderMap, Json<ApiResponse<AuthUserDto>>) {
+    let mut headers = HeaderMap::new();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    if let Some(Extension(SessionCsrf(token))) = csrf
+        && let Ok(token) = HeaderValue::from_str(&token)
+    {
+        headers.insert(CSRF_HEADER, token);
+    }
+    (headers, Json(ApiResponse::ok(to_user_dto(&auth))))
 }
 
 #[utoipa::path(get, path = "/api/v1/me", responses((status = 200, body = ApiResponse<AuthUserDto>)))]
@@ -862,11 +895,13 @@ pub(crate) async fn create_session_and_cookie(
     state: &AppState,
     user_id: u64,
     ua: Option<&str>,
+    remember: bool,
 ) -> AppResult<(Cookie<'static>, LoginResponse)> {
     let sid = generate_hex_32();
     let csrf_token = generate_hex_32();
     let now = Utc::now().naive_utc();
-    let expires_at = now + Duration::minutes(state.config.session_lifetime_minutes);
+    let lifetime_minutes = login_session_minutes(state, remember);
+    let expires_at = now + Duration::minutes(lifetime_minutes);
     let auth_ctx = build_auth_context(state, user_id, Some(sid.clone()), None, None).await?;
 
     sqlx::query(
@@ -890,7 +925,7 @@ pub(crate) async fn create_session_and_cookie(
         .execute(&state.db)
         .await?;
 
-    let cookie = build_session_cookie(state, sid);
+    let cookie = build_session_cookie(state, sid, lifetime_minutes);
     let dto = to_user_dto(&auth_ctx);
     Ok((
         cookie,

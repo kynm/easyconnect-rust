@@ -60,7 +60,7 @@ export const router = createRouter({
     { path: '/onboarding', name: 'onboarding', component: OnboardingView },
     { path: '/account/security', name: 'account-security', component: AccountSecurityView },
     { path: '/recover-account', name: 'recover-account', component: RecoverAccountView },
-    { path: '/reset-password/:token', name: 'reset-password', component: () => import('../views/ResetPasswordView.vue') },
+    { path: '/reset-password/:token?', name: 'reset-password', component: () => import('../views/ResetPasswordView.vue') },
 
     // Teacher Portal
     { path: '/teacher/dashboard', name: 'teacher-dashboard', component: DashboardView },
@@ -68,10 +68,12 @@ export const router = createRouter({
     { path: '/teacher/classes/:publicId', name: 'teacher-class-detail', component: ClassDetailView },
     { path: '/teacher/content', name: 'teacher-content', component: TeacherContentView },
     { path: '/teacher/assignments', name: 'teacher-assignments', component: TeacherAssignmentsView },
+    { path: '/teacher/essay-assessments', name: 'teacher-essay-assessments', component: () => import('../views/TeacherEssaysView.vue') },
     { path: '/teacher/questions', name: 'teacher-questions', component: TeacherQuestionsView },
     { path: '/teacher/exam-import', name: 'teacher-exam-import', component: TeacherExamImportView },
     { path: '/teacher/quizzes', name: 'teacher-quizzes', component: TeacherQuizzesView },
     { path: '/teacher/quizzes/:publicId/analytics', name: 'teacher-quiz-analytics', component: TeacherQuizAnalyticsView },
+    { path: '/teacher/attempts/:publicId/grade', name: 'teacher-written-grade', component: () => import('../views/TeacherWrittenGradeView.vue') },
     { path: '/teacher/connect-google-drive', name: 'teacher-drive', component: TeacherDriveView },
     { path: '/teacher/subscription', name: 'teacher-subscription', component: TeacherSubscriptionView },
     { path: '/teacher/settings', name: 'teacher-settings', component: TeacherSettingsView },

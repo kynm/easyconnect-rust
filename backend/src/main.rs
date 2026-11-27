@@ -4,6 +4,7 @@ use easyconnect_server::config::AppConfig;
 use easyconnect_server::database;
 use easyconnect_server::jobs::spawn_quiz_expiry_worker;
 use easyconnect_server::jobs::tokio_util_shutdown::ShutdownToken;
+use easyconnect_server::modules::notifications::web_push;
 use easyconnect_server::shared::AppMetrics;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -25,7 +26,8 @@ async fn main() -> Result<()> {
     database::run_migrations(&db).await?;
 
     let (shutdown_tx, shutdown_token) = ShutdownToken::new();
-    spawn_quiz_expiry_worker(db.clone(), shutdown_token);
+    spawn_quiz_expiry_worker(db.clone(), shutdown_token.clone());
+    web_push::spawn_worker(db.clone(), Arc::clone(&config), shutdown_token);
 
     let state = AppState {
         config: Arc::clone(&config),

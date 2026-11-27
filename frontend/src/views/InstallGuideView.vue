@@ -11,6 +11,8 @@ const installState = ref<'idle' | 'installing' | 'accepted' | 'dismissed'>('idle
 const copySuccess = ref(false)
 const copyError = ref(false)
 const posterDialog = ref<HTMLDialogElement>()
+const installOrigin = window.location.origin
+const installHost = window.location.host
 const questions = [
   {
     q: "EasyConnect có cần tải từ CH Play (Google Play) hay App Store không?",
@@ -69,7 +71,7 @@ async function copyUrl() {
   copySuccess.value = false
   copyError.value = false
   try {
-    await navigator.clipboard.writeText('https://connect.easycheck.io.vn')
+    await navigator.clipboard.writeText(installOrigin)
     copySuccess.value = true
     copyTimer = window.setTimeout(() => { copySuccess.value = false }, 3000)
   } catch {
@@ -378,11 +380,11 @@ onUnmounted(() => {
                                 <h4 class="text-sm sm:text-base font-bold text-slate-900">Truy cập EasyConnect</h4>
                             </div>
                             <p class="text-xs sm:text-sm text-slate-600">
-                                Nhập địa chỉ: <code class="px-1.5 py-0.5 rounded-md bg-slate-100 text-blue-700 font-mono text-[11px] sm:text-xs font-bold break-all">connect.easycheck.io.vn</code> vào thanh địa chỉ.
+                                Nhập địa chỉ: <code class="px-1.5 py-0.5 rounded-md bg-slate-100 text-blue-700 font-mono text-[11px] sm:text-xs font-bold break-all">{{ installHost }}</code> vào thanh địa chỉ.
                             </p>
                         </div>
                         <div class="rounded-xl sm:rounded-2xl overflow-hidden border border-slate-100 bg-slate-50 p-2 flex justify-center">
-                            <img src="/images/guide-install/android-step-2.png" alt="Bước 2: Truy cập connect.easycheck.io.vn" class="rounded-lg sm:rounded-xl max-h-48 sm:max-h-56 w-auto max-w-full object-contain" loading="lazy">
+                            <img src="/images/guide-install/android-step-2.png" alt="Bước 2: Nhập địa chỉ EasyConnect vào Chrome" class="rounded-lg sm:rounded-xl max-h-48 sm:max-h-56 w-auto max-w-full object-contain" loading="lazy">
                         </div>
                     </div>
 
@@ -455,7 +457,7 @@ onUnmounted(() => {
                             <h4 class="text-sm sm:text-base font-bold text-slate-900">Mở Samsung Internet</h4>
                         </div>
                         <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                            Mở ứng dụng <strong>Samsung Internet</strong> và truy cập địa chỉ <code class="text-blue-700 font-bold break-all">connect.easycheck.io.vn</code>.
+                            Mở ứng dụng <strong>Samsung Internet</strong> và truy cập địa chỉ <code class="text-blue-700 font-bold break-all">{{ installHost }}</code>.
                         </p>
                         <div class="rounded-xl sm:rounded-2xl p-3 sm:p-4 bg-indigo-50/50 border border-indigo-100 text-[11px] sm:text-xs text-indigo-900 leading-relaxed">
                             💡 Mẹo: Nếu trên thanh địa chỉ có hiển thị biểu tượng mũi tên tải xuống (↓), bạn có thể nhấn trực tiếp vào biểu tượng đó để cài đặt nhanh.
@@ -586,11 +588,11 @@ onUnmounted(() => {
                                 <h4 class="text-sm sm:text-base font-bold text-slate-900">Truy cập EasyConnect</h4>
                             </div>
                             <p class="text-xs sm:text-sm text-slate-600">
-                                Nhập địa chỉ: <code class="px-1.5 py-0.5 rounded-md bg-slate-100 text-blue-700 font-mono text-[11px] sm:text-xs font-bold break-all">connect.easycheck.io.vn</code> vào thanh địa chỉ Safari.
+                                Nhập địa chỉ: <code class="px-1.5 py-0.5 rounded-md bg-slate-100 text-blue-700 font-mono text-[11px] sm:text-xs font-bold break-all">{{ installHost }}</code> vào thanh địa chỉ Safari.
                             </p>
                         </div>
                         <div class="rounded-xl sm:rounded-2xl overflow-hidden border border-slate-100 bg-slate-50 p-2 flex justify-center">
-                            <img src="/images/guide-install/ios-step-2.png" alt="Bước 2: Truy cập connect.easycheck.io.vn trên Safari" class="rounded-lg sm:rounded-xl max-h-48 sm:max-h-56 w-auto max-w-full object-contain" loading="lazy">
+                            <img src="/images/guide-install/ios-step-2.png" alt="Bước 2: Nhập địa chỉ EasyConnect vào Safari" class="rounded-lg sm:rounded-xl max-h-48 sm:max-h-56 w-auto max-w-full object-contain" loading="lazy">
                         </div>
                     </div>
 
@@ -665,7 +667,7 @@ onUnmounted(() => {
 
                     <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 max-w-lg">
                         <div class="w-full px-3 py-2 sm:px-3.5 sm:py-2.5 rounded-xl bg-white border border-slate-300 text-xs sm:text-sm font-mono text-slate-700 select-all overflow-hidden text-ellipsis break-all">
-                            https://connect.easycheck.io.vn
+                            {{ installOrigin }}
                         </div>
                         <button
                             type="button"
@@ -747,7 +749,7 @@ onUnmounted(() => {
                     </div>
 
                     <div class="bg-gradient-to-b from-blue-50/60 to-white rounded-2xl sm:rounded-3xl border border-blue-200 shadow-sm p-4 sm:p-6 space-y-3 sm:space-y-4 text-center flex flex-col justify-between">
-                        <div class="space-y-1.5 sm:space-y-2">
+                        <div v-if="installHost === 'connect.easycheck.io.vn'" class="space-y-1.5 sm:space-y-2">
                             <span class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                 📱 Mở ngay trên Điện thoại
                             </span>
@@ -757,9 +759,13 @@ onUnmounted(() => {
                             </p>
                         </div>
 
-                        <div class="p-3 sm:p-4 bg-white rounded-2xl shadow-sm border border-slate-200 inline-block mx-auto max-w-full">
+                        <div v-if="installHost === 'connect.easycheck.io.vn'" class="p-3 sm:p-4 bg-white rounded-2xl shadow-sm border border-slate-200 inline-block mx-auto max-w-full">
                             <img src="/images/guide-install/guide-qr.png" alt="QR Code mở hướng dẫn EasyConnect trên điện thoại" class="w-32 h-32 sm:w-40 sm:h-40 object-contain mx-auto max-w-full" width="160" height="160" loading="lazy">
                             <span class="text-[11px] font-mono text-slate-500 block mt-2 break-all">connect.easycheck.io.vn</span>
+                        </div>
+                        <div v-else class="space-y-2">
+                            <h4 class="text-sm sm:text-base font-bold text-slate-900">Mở hướng dẫn trên điện thoại</h4>
+                            <p class="text-sm font-medium text-slate-700 select-all break-all">{{ installOrigin }}/huong-dan-cai-dat</p>
                         </div>
 
                         <div class="text-xs text-slate-500 leading-relaxed">

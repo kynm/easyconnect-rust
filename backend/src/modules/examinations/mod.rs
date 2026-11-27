@@ -6,20 +6,26 @@ use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::extract::{Path, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use chrono::{Duration, Timelike, Utc};
+use chrono::{DateTime, Duration, Timelike, Utc};
+use rand::seq::SliceRandom;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::atomic::Ordering;
 use utoipa::ToSchema;
 
 pub mod extra;
+mod manual_grading;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v1/attempts/{attempt_public_id}/manual-grades",
+            post(manual_grading::grade),
+        )
         .route("/api/v1/quizzes", get(list_quizzes).post(create_quiz))
         .route("/api/v1/quizzes/{public_id}", delete(delete_quiz))
         .route(
@@ -87,6 +93,14 @@ pub struct SanitizedOptionDto {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+pub struct AttemptGroupDto {
+    pub public_id: String,
+    pub title: String,
+    pub group_type: String,
+    pub content: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
 pub struct AttemptQuestionDto {
     pub display_order: u32,
     pub question_type: String,
@@ -96,6 +110,42 @@ pub struct AttemptQuestionDto {
     pub student_answer: Option<Value>,
     pub flagged_for_review: bool,
     pub media: Option<Value>,
+    pub group: Option<AttemptGroupDto>,
+    pub blank_number: Option<u32>,
+}
+
+#[derive(FromRow)]
+struct StoredAttemptGroup {
+    id: u64,
+    public_id: String,
+    title: String,
+    group_type: String,
+    content: String,
+}
+
+impl StoredAttemptGroup {
+    fn dto(&self) -> AttemptGroupDto {
+        AttemptGroupDto {
+            public_id: self.public_id.clone(),
+            title: self.title.clone(),
+            group_type: self.group_type.clone(),
+            content: self.content.clone(),
+        }
+    }
+}
+
+async fn attempt_groups(
+    db: impl sqlx::Executor<'_, Database = sqlx::MySql>,
+    attempt_id: u64,
+) -> AppResult<HashMap<u64, StoredAttemptGroup>> {
+    let groups = sqlx::query_as::<_, StoredAttemptGroup>(
+        "SELECT id, public_id, title, type AS group_type, content FROM attempt_question_groups
+         WHERE quiz_attempt_id = ?",
+    )
+    .bind(attempt_id)
+    .fetch_all(db)
+    .await?;
+    Ok(groups.into_iter().map(|group| (group.id, group)).collect())
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -192,7 +242,11 @@ fn map_selection<E>(
 
 fn present_answer(answer: Value, question_type: &str, options: &[SnapshotOption<'_>]) -> Value {
     if !is_choice_question(question_type) {
-        return answer;
+        return if is_text_question(question_type) {
+            text_answer(&answer).map_or(Value::Null, |text| json!(text))
+        } else {
+            answer
+        };
     }
     let selection = answer
         .get(choice_answer_key(question_type))
@@ -208,6 +262,39 @@ fn present_answer(answer: Value, question_type: &str, options: &[SnapshotOption<
         )
     })
     .unwrap_or(Value::Null)
+}
+
+fn text_answer(answer: &Value) -> Option<&str> {
+    answer
+        .as_str()
+        .or_else(|| answer.as_array()?.first()?.as_str())
+}
+
+fn needs_manual_grade(question_type: &str) -> bool {
+    question_type.eq_ignore_ascii_case("ESSAY")
+        || question_type.eq_ignore_ascii_case("SHORT_ANSWER")
+}
+
+fn is_text_question(question_type: &str) -> bool {
+    needs_manual_grade(question_type) || question_type.eq_ignore_ascii_case("FILL_BLANK")
+}
+
+fn visible_options(
+    question_type: &str,
+    options: &[SnapshotOption<'_>],
+    show_answers: bool,
+) -> Vec<SanitizedOptionDto> {
+    if is_choice_question(question_type) {
+        return present_options(options, show_answers);
+    }
+    if question_type.eq_ignore_ascii_case("FILL_BLANK") && show_answers {
+        let mut answers = present_options(options, true);
+        for answer in &mut answers {
+            answer.is_correct = Some(true);
+        }
+        return answers;
+    }
+    Vec::new()
 }
 
 fn choice_answer_key(question_type: &str) -> &'static str {
@@ -233,6 +320,21 @@ pub fn grade_question(
     let Some(Value::Array(opts)) = options_snapshot else {
         return (false, Decimal::ZERO);
     };
+
+    if question_type.eq_ignore_ascii_case("FILL_BLANK") {
+        let is_correct = text_answer(ans)
+            .map(|text| text.trim().to_lowercase())
+            .filter(|text| !text.is_empty())
+            .is_some_and(|answer| {
+                opts.iter()
+                    .filter_map(|option| option["content"].as_str())
+                    .any(|accepted| accepted.trim().to_lowercase() == answer)
+            });
+        return (
+            is_correct,
+            if is_correct { max_score } else { Decimal::ZERO },
+        );
+    }
 
     let correct_ids: HashSet<i64> = opts
         .iter()
@@ -310,10 +412,15 @@ pub async fn start_attempt(
         duration_minutes: u32,
         attempt_limit: u16,
         status: String,
+        open_at: Option<DateTime<Utc>>,
+        close_at: Option<DateTime<Utc>>,
+        shuffle_questions: bool,
+        shuffle_options: bool,
     }
 
     let assign = sqlx::query_as::<_, AssignmentRow>(
-        "SELECT id, quiz_id, class_id, duration_minutes, attempt_limit, status
+        "SELECT id, quiz_id, class_id, duration_minutes, attempt_limit, status, open_at, close_at,
+                shuffle_questions, shuffle_options
          FROM quiz_assignments WHERE public_id = ? LIMIT 1",
     )
     .bind(&assignment_public_id)
@@ -346,6 +453,33 @@ pub async fn start_attempt(
 
     let mut tx = state.db.begin().await?;
 
+    #[derive(FromRow)]
+    struct OverrideRow {
+        duration_minutes: Option<u32>,
+        attempt_limit: Option<u16>,
+        open_at: Option<DateTime<Utc>>,
+        close_at: Option<DateTime<Utc>>,
+    }
+    let ov = sqlx::query_as::<_, OverrideRow>(
+        "SELECT duration_minutes, attempt_limit, open_at, close_at FROM quiz_student_overrides
+         WHERE quiz_assignment_id = ? AND student_id = ? LIMIT 1",
+    )
+    .bind(assign.id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let open_at = ov.as_ref().and_then(|o| o.open_at).or(assign.open_at);
+    let close_at = ov.as_ref().and_then(|o| o.close_at).or(assign.close_at);
+    let now = Utc::now();
+    if open_at.is_some_and(|opens| now < opens) {
+        return Err(AppError::Forbidden(
+            "Bài kiểm tra chưa đến giờ mở.".to_string(),
+        ));
+    }
+    if close_at.is_some_and(|closes| now >= closes) {
+        return Err(AppError::Forbidden("Bài kiểm tra đã đóng.".to_string()));
+    }
+
     // Resume existing non-expired IN_PROGRESS attempt (prevents lockout on page refresh)
     #[derive(FromRow)]
     struct ActiveAttemptRow {
@@ -377,9 +511,12 @@ pub async fn start_attempt(
             student_answer: Option<sqlx::types::Json<Value>>,
             flagged_for_review: i8,
             media: Option<sqlx::types::Json<Value>>,
+            attempt_question_group_id: Option<u64>,
+            blank_number: Option<u32>,
         }
         let existing_qs = sqlx::query_as::<_, ExistingQRow>(
-            "SELECT display_order, question_type, content, score, options_snapshot, student_answer, flagged_for_review, media
+            "SELECT display_order, question_type, content, score, options_snapshot, student_answer, flagged_for_review, media,
+                    attempt_question_group_id, blank_number
              FROM attempt_questions
              WHERE quiz_attempt_id = ?
              ORDER BY display_order ASC, id ASC",
@@ -387,6 +524,7 @@ pub async fn start_attempt(
         .bind(active.id)
         .fetch_all(&mut *tx)
         .await?;
+        let groups = attempt_groups(&mut *tx, active.id).await?;
         tx.commit().await?;
 
         let now = Utc::now();
@@ -401,15 +539,21 @@ pub async fn start_attempt(
                 let student_answer = q
                     .student_answer
                     .map(|j| present_answer(j.0, &q.question_type, &options));
+                let options = visible_options(&q.question_type, &options, false);
                 AttemptQuestionDto {
                     display_order: q.display_order,
                     question_type: q.question_type,
                     content: q.content,
                     score: q.score,
-                    options: present_options(&options, false),
+                    options,
                     student_answer,
                     flagged_for_review: q.flagged_for_review != 0,
                     media: q.media.map(|j| j.0),
+                    group: q
+                        .attempt_question_group_id
+                        .and_then(|id| groups.get(&id))
+                        .map(StoredAttemptGroup::dto),
+                    blank_number: q.blank_number,
                 }
             })
             .collect();
@@ -425,21 +569,6 @@ pub async fn start_attempt(
             questions,
         })));
     }
-
-    // Check student override (EC-QUIZ-004)
-    #[derive(FromRow)]
-    struct OverrideRow {
-        duration_minutes: Option<u32>,
-        attempt_limit: Option<u16>,
-    }
-    let ov = sqlx::query_as::<_, OverrideRow>(
-        "SELECT duration_minutes, attempt_limit FROM quiz_student_overrides
-         WHERE quiz_assignment_id = ? AND student_id = ? LIMIT 1",
-    )
-    .bind(assign.id)
-    .bind(auth.user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
 
     let effective_duration = ov
         .as_ref()
@@ -466,10 +595,13 @@ pub async fn start_attempt(
         ));
     }
 
-    let now = Utc::now().naive_utc();
+    let now = now.naive_utc();
     // Return the same second-precision deadline that MySQL persists in TIMESTAMP.
     let now = now.with_nanosecond(0).unwrap_or(now);
-    let expires_at = now + Duration::minutes(i64::from(effective_duration));
+    let duration_deadline = now + Duration::minutes(i64::from(effective_duration));
+    let expires_at = close_at
+        .map(|closes| closes.naive_utc().min(duration_deadline))
+        .unwrap_or(duration_deadline);
     let attempt_pub = new_public_id();
     let attempt_number = (attempt_count + 1) as u16;
 
@@ -495,10 +627,14 @@ pub async fn start_attempt(
         q_type: String,
         content: String,
         media: Option<sqlx::types::Json<Value>>,
+        group_id: Option<u64>,
+        group_order: Option<u32>,
+        blank_number: Option<u32>,
     }
 
     let quiz_questions = sqlx::query_as::<_, QuizQRow>(
-        "SELECT qq.question_id, qq.score, q.type AS q_type, q.content, q.media
+        "SELECT qq.question_id, qq.score, q.type AS q_type, q.content, q.media,
+                q.question_group_id AS group_id, q.group_order, q.blank_number
          FROM quiz_questions qq
          JOIN questions q ON q.id = qq.question_id
          WHERE qq.quiz_id = ?
@@ -507,6 +643,25 @@ pub async fn start_attempt(
     .bind(assign.quiz_id)
     .fetch_all(&mut *tx)
     .await?;
+    let mut blocks: Vec<Vec<QuizQRow>> = Vec::new();
+    let mut group_indices = HashMap::new();
+    for question in quiz_questions {
+        if let Some(group_id) = question.group_id {
+            let index = *group_indices.entry(group_id).or_insert_with(|| {
+                blocks.push(Vec::new());
+                blocks.len() - 1
+            });
+            blocks[index].push(question);
+        } else {
+            blocks.push(vec![question]);
+        }
+    }
+    for block in &mut blocks {
+        block.sort_by_key(|question| question.group_order.unwrap_or_default());
+    }
+    if assign.shuffle_questions {
+        blocks.shuffle(&mut rand::thread_rng());
+    }
 
     #[derive(FromRow)]
     struct OptRow {
@@ -516,15 +671,57 @@ pub async fn start_attempt(
         sort_order: u32,
     }
 
-    let mut response_questions = Vec::with_capacity(quiz_questions.len());
-    for (idx, q) in quiz_questions.into_iter().enumerate() {
-        let opts = sqlx::query_as::<_, OptRow>(
+    let mut response_questions = Vec::new();
+    let mut group_snapshots = HashMap::<u64, StoredAttemptGroup>::new();
+    for (idx, q) in blocks.into_iter().flatten().enumerate() {
+        if let Some(group_id) = q.group_id
+            && let Entry::Vacant(entry) = group_snapshots.entry(group_id)
+        {
+            let (title, group_type, content): (String, String, String) = sqlx::query_as(
+                "SELECT g.title, g.type, g.content FROM question_groups g
+                 JOIN questions q ON q.question_group_id = g.id AND q.owner_teacher_id = g.owner_teacher_id
+                 WHERE q.id = ? AND g.id = ?",
+            )
+            .bind(q.question_id)
+            .bind(group_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::Conflict("Nhóm câu hỏi không hợp lệ.".into()))?;
+            let public_id = new_public_id();
+            let id = sqlx::query(
+                "INSERT INTO attempt_question_groups (public_id, quiz_attempt_id, title, type, content, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, NOW(), NOW())",
+            )
+            .bind(&public_id)
+            .bind(attempt_id)
+            .bind(&title)
+            .bind(&group_type)
+            .bind(&content)
+            .execute(&mut *tx)
+            .await?
+            .last_insert_id();
+            entry.insert(StoredAttemptGroup {
+                id,
+                public_id,
+                title,
+                group_type,
+                content,
+            });
+        }
+        let group = q.group_id.and_then(|id| group_snapshots.get(&id));
+        let mut opts = sqlx::query_as::<_, OptRow>(
             "SELECT id, content, is_correct, sort_order FROM question_options
              WHERE question_id = ? ORDER BY sort_order ASC, id ASC",
         )
         .bind(q.question_id)
         .fetch_all(&mut *tx)
         .await?;
+        if assign.shuffle_options {
+            opts.shuffle(&mut rand::thread_rng());
+            for (index, option) in opts.iter_mut().enumerate() {
+                option.sort_order = (index + 1) as u32;
+            }
+        }
 
         let opts_json = Value::Array(
             opts.into_iter()
@@ -541,8 +738,8 @@ pub async fn start_attempt(
 
         let display_order = (idx + 1) as u32;
         sqlx::query(
-            "INSERT INTO attempt_questions (quiz_attempt_id, original_question_id, question_type, content, score, display_order, options_snapshot, flagged_for_review, media, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, NOW(), NOW())",
+            "INSERT INTO attempt_questions (quiz_attempt_id, original_question_id, question_type, content, score, display_order, options_snapshot, flagged_for_review, media, attempt_question_group_id, blank_number, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NOW(), NOW())",
         )
         .bind(attempt_id)
         .bind(q.question_id)
@@ -552,21 +749,27 @@ pub async fn start_attempt(
         .bind(display_order)
         .bind(sqlx::types::Json(&opts_json))
         .bind(q.media.as_ref().map(|m| sqlx::types::Json(&m.0)))
+        .bind(group.map(|group| group.id))
+        .bind(q.blank_number)
         .execute(&mut *tx)
         .await?;
 
+        let options = visible_options(
+            &q.q_type,
+            &snapshot_options(Some(&opts_json), &attempt_pub, display_order),
+            false,
+        );
         response_questions.push(AttemptQuestionDto {
             display_order,
             question_type: q.q_type,
             content: q.content,
             score: q.score,
-            options: present_options(
-                &snapshot_options(Some(&opts_json), &attempt_pub, display_order),
-                false,
-            ),
+            options,
             student_answer: None,
             flagged_for_review: false,
             media: q.media.map(|m| m.0),
+            group: group.map(StoredAttemptGroup::dto),
+            blank_number: q.blank_number,
         });
     }
 
@@ -701,6 +904,26 @@ pub async fn save_answer(
         } else {
             map_selection(&payload.student_answer, resolve_option)?
         }
+    } else if is_text_question(&question_type) {
+        match payload.student_answer {
+            Value::Null => Value::Null,
+            Value::String(ref text) if text.chars().count() <= 20_000 => payload.student_answer,
+            Value::Array(ref values)
+                if question_type.eq_ignore_ascii_case("FILL_BLANK") && values.len() == 1 =>
+            {
+                let answer = text_answer(&payload.student_answer)
+                    .filter(|text| text.chars().count() <= 20_000)
+                    .ok_or_else(|| {
+                        AppError::Validation("Câu trả lời điền khuyết không hợp lệ.".into())
+                    })?;
+                json!(answer)
+            }
+            _ => {
+                return Err(AppError::Validation(
+                    "Câu trả lời phải là văn bản tối đa 20.000 ký tự.".into(),
+                ));
+            }
+        }
     } else {
         payload.student_answer
     };
@@ -823,19 +1046,23 @@ pub async fn finalize_attempt_in_tx(
 
     let mut total_auto = Decimal::ZERO;
     for r in rows {
-        let (is_correct, earned) = grade_question(
-            &r.question_type,
-            r.score,
-            r.options_snapshot.as_ref().map(|j| &j.0),
-            r.student_answer.as_ref().map(|j| &j.0),
-        );
-        total_auto += earned;
+        let graded = (is_choice_question(&r.question_type)
+            || r.question_type.eq_ignore_ascii_case("FILL_BLANK"))
+        .then(|| {
+            grade_question(
+                &r.question_type,
+                r.score,
+                r.options_snapshot.as_ref().map(|j| &j.0),
+                r.student_answer.as_ref().map(|j| &j.0),
+            )
+        });
+        total_auto += graded.map_or(Decimal::ZERO, |(_, earned)| earned);
 
         sqlx::query(
             "UPDATE attempt_questions SET is_correct = ?, earned_score = ?, updated_at = NOW() WHERE id = ?",
         )
-        .bind(i8::from(is_correct))
-        .bind(earned)
+        .bind(graded.map(|(is_correct, _)| i8::from(is_correct)))
+        .bind(graded.map(|(_, earned)| earned))
         .bind(r.id)
         .execute(&mut **tx)
         .await?;
@@ -1028,6 +1255,14 @@ pub struct AssignQuizRequest {
     pub class_public_id: String,
     pub duration_minutes: Option<u32>,
     pub attempt_limit: Option<u16>,
+    pub open_at: Option<DateTime<Utc>>,
+    pub close_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub shuffle_questions: bool,
+    #[serde(default)]
+    pub shuffle_options: bool,
+    pub show_score_policy: Option<String>,
+    pub show_answer_policy: Option<String>,
 }
 
 pub async fn assign_quiz(
@@ -1039,6 +1274,36 @@ pub async fn assign_quiz(
     if !is_valid_public_id(&payload.quiz_public_id) || !is_valid_public_id(&payload.class_public_id)
     {
         return Err(AppError::Validation("ULID không hợp lệ.".to_string()));
+    }
+    let open_at = payload
+        .open_at
+        .map(|value| value.with_nanosecond(0).unwrap_or(value));
+    let close_at = payload
+        .close_at
+        .map(|value| value.with_nanosecond(0).unwrap_or(value));
+    if matches!(open_at.zip(close_at), Some((opens, closes)) if opens >= closes) {
+        return Err(AppError::Validation(
+            "Giờ đóng bài kiểm tra phải sau giờ mở.".to_string(),
+        ));
+    }
+    let score_policy = payload
+        .show_score_policy
+        .as_deref()
+        .unwrap_or("AFTER_SUBMIT");
+    let answer_policy = payload
+        .show_answer_policy
+        .as_deref()
+        .unwrap_or("AFTER_SUBMIT");
+    if !matches!(
+        score_policy,
+        "IMMEDIATELY" | "AFTER_SUBMIT" | "AFTER_CLOSE" | "TEACHER_PUBLISH"
+    ) || !matches!(
+        answer_policy,
+        "IMMEDIATELY" | "AFTER_SUBMIT" | "AFTER_CLOSE" | "NEVER"
+    ) {
+        return Err(AppError::Validation(
+            "Chính sách công bố điểm hoặc đáp án không hợp lệ.".into(),
+        ));
     }
 
     #[derive(FromRow)]
@@ -1073,14 +1338,20 @@ pub async fn assign_quiz(
     let limit = payload.attempt_limit.unwrap_or(1);
 
     sqlx::query(
-        "INSERT INTO quiz_assignments (public_id, quiz_id, class_id, duration_minutes, attempt_limit, shuffle_questions, shuffle_options, show_score_policy, show_answer_policy, status, creation_mode, retake_mode, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 0, 0, 'AFTER_SUBMIT', 'AFTER_SUBMIT', 'PUBLISHED', 'STANDARD', 'HIGHEST', NOW(), NOW())",
+        "INSERT INTO quiz_assignments (public_id, quiz_id, class_id, duration_minutes, attempt_limit, open_at, close_at, shuffle_questions, shuffle_options, show_score_policy, show_answer_policy, status, creation_mode, retake_mode, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PUBLISHED', 'STANDARD', 'HIGHEST', NOW(), NOW())",
     )
     .bind(&assign_pub)
     .bind(quiz.id)
     .bind(class_id)
     .bind(duration)
     .bind(limit)
+    .bind(open_at)
+    .bind(close_at)
+    .bind(payload.shuffle_questions)
+    .bind(payload.shuffle_options)
+    .bind(score_policy)
+    .bind(answer_policy)
     .execute(&state.db)
     .await?;
 
@@ -1288,4 +1559,29 @@ mod tests {
             (false, Decimal::ZERO)
         );
     }
+}
+#[test]
+fn fill_blank_scores_trimmed_case_insensitive_text_from_snapshot() {
+    let score = Decimal::new(200, 2);
+    let options = json!([
+        {"id": 1, "content": " Hà Nội ", "is_correct": true},
+        {"id": 2, "content": "Thăng Long", "is_correct": true}
+    ]);
+    assert_eq!(
+        grade_question("FILL_BLANK", score, Some(&options), Some(&json!("hÀ nỘi "))),
+        (true, score)
+    );
+    assert_eq!(
+        grade_question(
+            "FILL_BLANK",
+            score,
+            Some(&options),
+            Some(&json!(["THĂNG LONG"]))
+        ),
+        (true, score)
+    );
+    assert_eq!(
+        grade_question("FILL_BLANK", score, Some(&options), Some(&json!("Ha Noi"))),
+        (false, Decimal::ZERO)
+    );
 }

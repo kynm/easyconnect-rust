@@ -8,9 +8,12 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use hickory_resolver::TokioResolver;
+use hickory_resolver::proto::rr::rdata::TXT;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::FromRow;
+use std::time::Duration;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -52,6 +55,7 @@ pub async fn manifest(
              FROM tenant_domains td
              JOIN tenants t ON t.id = td.tenant_id
              WHERE LOWER(td.hostname) = ? AND td.connection_status = 'ACTIVE' AND t.status = 'ACTIVE'
+               AND td.verification_status = 'VERIFIED' AND td.ssl_status = 'ACTIVE'
              LIMIT 1",
         )
         .bind(&host)
@@ -115,16 +119,18 @@ pub struct TenantDomainDto {
     pub last_checked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-async fn resolve_owned_tenant(state: &AppState, user_id: u64) -> AppResult<(u64, u32)> {
+async fn resolve_owned_tenant(state: &AppState, auth: &AuthContext) -> AppResult<(u64, u32)> {
     #[derive(FromRow)]
     struct TRow {
         id: u64,
         max_custom_domains: u32,
     }
     let existing = sqlx::query_as::<_, TRow>(
-        "SELECT id, max_custom_domains FROM tenants WHERE owner_id = ? LIMIT 1",
+        "SELECT id, max_custom_domains FROM tenants
+         WHERE owner_id = ? AND workspace_id = ? AND status = 'ACTIVE' LIMIT 1",
     )
-    .bind(user_id)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&state.db)
     .await?;
 
@@ -142,9 +148,11 @@ pub async fn list_domains(
 ) -> AppResult<Json<ApiResponse<Value>>> {
     auth.require_role("teacher")?;
     let tenant = sqlx::query_as::<_, TenantBrandRow>(
-        "SELECT name, brand_settings FROM tenants WHERE owner_id = ? LIMIT 1",
+        "SELECT name, brand_settings FROM tenants
+         WHERE owner_id = ? AND workspace_id = ? AND status = 'ACTIVE' LIMIT 1",
     )
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&state.db)
     .await?;
 
@@ -154,10 +162,11 @@ pub async fn list_domains(
                 td.ownership_verification_value, td.last_checked_at
          FROM tenant_domains td
          JOIN tenants t ON t.id = td.tenant_id
-         WHERE t.owner_id = ?
+         WHERE t.owner_id = ? AND t.workspace_id = ? AND t.status = 'ACTIVE'
          ORDER BY td.is_primary DESC, td.id DESC",
     )
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_all(&state.db)
     .await?;
 
@@ -183,9 +192,16 @@ pub async fn add_domain(
     if host.len() < 4
         || host.len() > 190
         || !host.contains('.')
-        || !host
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
     {
         return Err(AppError::Validation("Tên miền không hợp lệ.".to_string()));
     }
@@ -195,7 +211,7 @@ pub async fn add_domain(
         ));
     }
 
-    let (tenant_id, max_domains) = resolve_owned_tenant(&state, auth.user_id).await?;
+    let (tenant_id, max_domains) = resolve_owned_tenant(&state, &auth).await?;
     let current_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM tenant_domains WHERE tenant_id = ?")
             .bind(tenant_id)
@@ -218,7 +234,7 @@ pub async fn add_domain(
         "INSERT INTO tenant_domains
          (public_id, tenant_id, hostname, is_primary, is_apex, verification_status, ssl_status, connection_status,
           ownership_verification_type, ownership_verification_name, ownership_verification_value, cname_target, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 0, 'PENDING', 'PENDING', 'PENDING', 'TXT', ?, ?, ?, NOW(), NOW())",
+         VALUES (?, ?, ?, ?, 0, 'PENDING_DNS', 'PENDING', 'PENDING', 'TXT', ?, ?, ?, NOW(), NOW())",
     )
     .bind(&pub_id)
     .bind(tenant_id)
@@ -246,7 +262,7 @@ pub async fn add_domain(
         public_id: pub_id,
         hostname: host,
         is_primary,
-        verification_status: "PENDING".to_string(),
+        verification_status: "PENDING_DNS".to_string(),
         ssl_status: "PENDING".to_string(),
         connection_status: "PENDING".to_string(),
         cname_target: Some(cname),
@@ -265,46 +281,91 @@ pub async fn verify_domain(
     if !is_valid_public_id(&public_id) {
         return Err(AppError::NotFound("Không tìm thấy tên miền.".to_string()));
     }
-    let (tenant_id, _) = resolve_owned_tenant(&state, auth.user_id).await?;
-    let hostname: Option<String> = sqlx::query_scalar(
-        "SELECT hostname FROM tenant_domains WHERE public_id = ? AND tenant_id = ? LIMIT 1",
-    )
-    .bind(&public_id)
-    .bind(tenant_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let host =
-        hostname.ok_or_else(|| AppError::NotFound("Không tìm thấy tên miền.".to_string()))?;
-
-    // Check real DNS resolution via OS resolver (A/AAAA/CNAME target presence)
-    let resolved = tokio::net::lookup_host((host.as_str(), 443)).await.is_ok();
-    let (v_status, c_status) = if resolved {
-        ("VERIFIED", "ACTIVE")
-    } else {
-        ("PENDING", "PENDING")
+    let (tenant_id, _) = resolve_owned_tenant(&state, &auth).await?;
+    let (host, challenge_name, challenge_value): (String, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT hostname, ownership_verification_name, ownership_verification_value
+         FROM tenant_domains WHERE public_id = ? AND tenant_id = ? LIMIT 1",
+        )
+        .bind(&public_id)
+        .bind(tenant_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy tên miền.".to_string()))?;
+    let (Some(name), Some(value)) = (
+        challenge_name.filter(|name| !name.is_empty()),
+        challenge_value.filter(|value| !value.is_empty()),
+    ) else {
+        return Err(AppError::Conflict(
+            "Tên miền chưa có bản ghi TXT để xác minh.".into(),
+        ));
     };
+    let resolved = verify_txt(&name, &value).await?;
+    let verification_status = if resolved { "VERIFIED" } else { "PENDING_DNS" };
 
     sqlx::query(
         "UPDATE tenant_domains
-         SET verification_status = ?, connection_status = ?, last_checked_at = NOW(),
-             verified_at = IF(? = 'VERIFIED', COALESCE(verified_at, NOW()), verified_at), updated_at = NOW()
-         WHERE public_id = ? AND tenant_id = ?",
+         SET verification_status = ?, last_checked_at = NOW(),
+             verified_at = IF(? = 'VERIFIED', COALESCE(verified_at, NOW()), NULL), updated_at = NOW()
+         WHERE public_id = ? AND tenant_id = ? AND ownership_verification_name = ?
+           AND ownership_verification_value = ?",
     )
-    .bind(v_status)
-    .bind(c_status)
-    .bind(v_status)
+    .bind(verification_status)
+    .bind(verification_status)
     .bind(&public_id)
     .bind(tenant_id)
+    .bind(&name)
+    .bind(&value)
     .execute(&state.db)
     .await?;
+    let connection_status: String = sqlx::query_scalar(
+        "SELECT connection_status FROM tenant_domains WHERE public_id = ? AND tenant_id = ?
+           AND ownership_verification_name = ? AND ownership_verification_value = ?",
+    )
+    .bind(&public_id)
+    .bind(tenant_id)
+    .bind(name)
+    .bind(value)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| {
+        AppError::Conflict("Cấu hình tên miền đã thay đổi. Vui lòng kiểm tra lại.".into())
+    })?;
 
     Ok(Json(ApiResponse::ok(json!({
         "hostname": host,
         "dns_resolved": resolved,
-        "verification_status": v_status,
-        "connection_status": c_status
+        "txt_matched": resolved,
+        "verification_status": verification_status,
+        "connection_status": connection_status
     }))))
+}
+
+async fn verify_txt(name: &str, expected: &str) -> AppResult<bool> {
+    let unavailable =
+        || AppError::ServiceUnavailable("Chưa thể kiểm tra DNS. Vui lòng thử lại.".into());
+    let resolver = TokioResolver::builder_tokio()
+        .map_err(|_| unavailable())?
+        .build();
+    let name = format!("{}.", name.trim_end_matches('.'));
+    let lookup = tokio::time::timeout(Duration::from_secs(6), resolver.txt_lookup(name))
+        .await
+        .map_err(|_| unavailable())?;
+    match lookup {
+        Ok(result) => Ok(result
+            .iter()
+            .any(|record| matches_challenge(record, expected))),
+        Err(error) if error.is_no_records_found() => Ok(false),
+        Err(_) => Err(unavailable()),
+    }
+}
+
+fn matches_challenge(record: &TXT, expected: &str) -> bool {
+    record
+        .txt_data()
+        .iter()
+        .flat_map(|part| part.iter().copied())
+        .eq(expected.bytes())
 }
 
 pub async fn delete_domain(
@@ -316,7 +377,7 @@ pub async fn delete_domain(
     if !is_valid_public_id(&public_id) {
         return Err(AppError::NotFound("Không tìm thấy tên miền.".to_string()));
     }
-    let (tenant_id, _) = resolve_owned_tenant(&state, auth.user_id).await?;
+    let (tenant_id, _) = resolve_owned_tenant(&state, &auth).await?;
     let affected = sqlx::query("DELETE FROM tenant_domains WHERE public_id = ? AND tenant_id = ?")
         .bind(&public_id)
         .bind(tenant_id)
@@ -328,4 +389,17 @@ pub async fn delete_domain(
         return Err(AppError::NotFound("Không tìm thấy tên miền.".to_string()));
     }
     Ok(Json(ApiResponse::ok(json!({ "deleted": true }))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ownership_challenge_requires_exact_txt_record() {
+        let record = TXT::from_bytes(vec![b"ec-verify=", b"test-challenge"]);
+        assert!(matches_challenge(&record, "ec-verify=test-challenge"));
+        assert!(!matches_challenge(&record, "ec-verify=test"));
+        assert!(!matches_challenge(&record, "test-challenge"));
+    }
 }

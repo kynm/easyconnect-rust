@@ -3,7 +3,7 @@ use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
 use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
@@ -14,17 +14,30 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 use validator::Validate;
 
+mod essays;
+mod file_validation;
+mod files;
 mod publications;
+mod submission;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(essays::router())
+        .route(
+            "/api/v1/assignments/{publication_public_id}/submissions/upload",
+            post(files::upload).layer(DefaultBodyLimit::max(52 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/submission-files/{public_id}/download",
+            get(files::download),
+        )
         .route(
             "/api/v1/assignments",
             get(list_assignments).post(create_assignment),
         )
         .route(
             "/api/v1/assignments/{public_id}",
-            axum::routing::delete(delete_assignment),
+            axum::routing::delete(delete_assignment).patch(update_draft_assignment),
         )
         .route(
             "/api/v1/assignments/{public_id}/publications",
@@ -181,24 +194,24 @@ pub async fn create_assignment(
     })))
 }
 
-#[utoipa::path(delete, path = "/api/v1/assignments/{public_id}", responses((status = 200)))]
-pub async fn delete_assignment(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    Path(public_id): Path<String>,
-) -> AppResult<Json<ApiResponse<serde_json::Value>>> {
+async fn lock_draft_assignment(
+    tx: &mut sqlx::MySqlConnection,
+    auth: &AuthContext,
+    public_id: &str,
+) -> AppResult<u64> {
     auth.require_role("teacher")?;
-    if !is_valid_public_id(&public_id) {
+    if !is_valid_public_id(public_id) {
         return Err(AppError::NotFound("Không tìm thấy bài tập.".to_string()));
     }
 
-    // EC-ASSIGN-002: Can only delete unpublished original assignment under transaction lock
-    let mut tx = state.db.begin().await?;
+    // Lock the same assignment row as publication before checking whether the draft can change.
     let assign_id: Option<u64> = sqlx::query_scalar(
-        "SELECT id FROM assignments WHERE public_id = ? AND owner_teacher_id = ? FOR UPDATE",
+        "SELECT id FROM assignments WHERE public_id = ? AND owner_teacher_id = ?
+         AND (workspace_id IS NULL OR workspace_id = ?) FOR UPDATE",
     )
-    .bind(&public_id)
+    .bind(public_id)
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&mut *tx)
     .await?;
 
@@ -215,7 +228,72 @@ pub async fn delete_assignment(
             "Bài tập đã được giao cho lớp nên không thể sửa hoặc xóa.".to_string(),
         ));
     }
+    Ok(assign_id)
+}
 
+#[derive(Deserialize, Validate)]
+struct UpdateDraftAssignmentRequest {
+    #[validate(length(min = 3, max = 200))]
+    title: String,
+    #[validate(length(max = 20000))]
+    description: Option<String>,
+    max_score: Decimal,
+}
+
+async fn update_draft_assignment(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+    Json(mut payload): Json<UpdateDraftAssignmentRequest>,
+) -> AppResult<Json<ApiResponse<AssignmentDto>>> {
+    auth.require_role("teacher")?;
+    payload.title = payload.title.trim().to_owned();
+    payload
+        .validate()
+        .map_err(|e| AppError::Validation(e.to_string()))?;
+    if payload.max_score < Decimal::ONE || payload.max_score > Decimal::from(100) {
+        return Err(AppError::Validation(
+            "Điểm tối đa phải từ 1 đến 100.".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    let assign_id = lock_draft_assignment(&mut tx, &auth, &public_id).await?;
+    sqlx::query("UPDATE assignments SET title = ?, description = ?, max_score = ?, updated_at = NOW() WHERE id = ?")
+        .bind(&payload.title)
+        .bind(payload.description.as_deref())
+        .bind(payload.max_score)
+        .bind(assign_id)
+        .execute(&mut *tx)
+        .await?;
+    let updated = sqlx::query_as::<_, AssignmentDto>(
+        "SELECT public_id, title, description, topic, max_score, submission_type, type FROM assignments WHERE id = ?",
+    )
+    .bind(assign_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "ASSIGNMENT_UPDATE",
+        Some("Assignment"),
+        Some(assign_id),
+        json!({ "public_id": public_id }),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(updated)))
+}
+
+#[utoipa::path(delete, path = "/api/v1/assignments/{public_id}", responses((status = 200)))]
+pub async fn delete_assignment(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<serde_json::Value>>> {
+    let mut tx = state.db.begin().await?;
+    let assign_id = lock_draft_assignment(&mut tx, &auth, &public_id).await?;
     sqlx::query("DELETE FROM assignments WHERE id = ?")
         .bind(assign_id)
         .execute(&mut *tx)
@@ -275,142 +353,26 @@ pub async fn submit_assignment(
         ));
     }
 
+    let received_at = Utc::now();
     let mut tx = state.db.begin().await?;
-
-    #[derive(FromRow)]
-    struct PubRow {
-        id: u64,
-        class_id: u64,
-        open_at: Option<chrono::DateTime<Utc>>,
-        due_at: Option<chrono::DateTime<Utc>>,
-        allow_late: i8,
-        allow_resubmit: i8,
-        assignment_scope: String,
-        status: String,
-        assignment_type: String,
-        submission_type: String,
-    }
-
-    // Lock publication row first (EC-ASSIGN-FILE-001)
-    let pub_row = sqlx::query_as::<_, PubRow>(
-        "SELECT ap.id, ap.class_id, ap.open_at, ap.due_at, ap.allow_late, ap.allow_resubmit,
-                ap.assignment_scope, ap.status, a.type AS assignment_type, a.submission_type
-         FROM assignment_publications ap JOIN assignments a ON a.id = ap.assignment_id
-         WHERE ap.public_id = ? FOR UPDATE OF ap",
-    )
-    .bind(&publication_public_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Không tìm thấy bài tập được giao.".to_string()))?;
-
-    if !pub_row.status.eq_ignore_ascii_case("PUBLISHED") {
-        return Err(AppError::Forbidden(
-            "Bài tập hiện không mở nộp.".to_string(),
-        ));
-    }
-
-    let is_member: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM class_members
-         WHERE class_id = ? AND user_id = ? AND role = 'STUDENT' AND status = 'ACTIVE'",
-    )
-    .bind(pub_row.class_id)
-    .bind(auth.user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if is_member == 0 {
-        return Err(AppError::Forbidden(
-            "Bạn không thuộc lớp học này.".to_string(),
-        ));
-    }
-
-    if pub_row.assignment_scope.eq_ignore_ascii_case("selected") {
-        let assigned: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM assignment_publication_students
-             WHERE assignment_publication_id = ? AND student_id = ?",
-        )
-        .bind(pub_row.id)
-        .bind(auth.user_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if assigned == 0 {
-            return Err(AppError::NotFound(
-                "Không tìm thấy bài tập được giao.".to_string(),
-            ));
-        }
-    }
-
-    if pub_row.assignment_type == "ESSAY" || pub_row.submission_type == "FILE" {
+    let publication =
+        submission::lock_publication(&mut tx, &publication_public_id, auth.user_id).await?;
+    if !publication.accepts_text() {
         return Err(AppError::Validation("Bài tập này yêu cầu nộp tệp.".into()));
     }
-
-    // Authoritative server deadline check (EC-ASSIGN-001)
-    let now = Utc::now();
-    if pub_row.open_at.is_some_and(|opens| now < opens) {
-        return Err(AppError::Forbidden("Bài tập chưa mở nộp.".into()));
-    }
-    let is_late = pub_row.due_at.is_some_and(|due| now > due);
-    if is_late && pub_row.allow_late == 0 {
-        return Err(AppError::Forbidden("Đã quá hạn nộp bài.".to_string()));
-    }
-    let status = if is_late { "LATE" } else { "SUBMITTED" };
-
-    #[derive(FromRow)]
-    struct ExistingSub {
-        id: u64,
-        public_id: String,
-        score: Option<Decimal>,
-        draft_score: Option<Decimal>,
-        deleted_at: Option<chrono::DateTime<Utc>>,
-    }
-
-    let existing = sqlx::query_as::<_, ExistingSub>(
-        "SELECT id, public_id, score, draft_score, deleted_at
-         FROM submissions
-         WHERE assignment_publication_id = ? AND student_id = ? FOR UPDATE",
+    let status = publication.status_when_submitted(received_at)?;
+    let previous = submission::lock_existing(&mut tx, publication.id, auth.user_id).await?;
+    publication.require_resubmission_allowed(previous.as_ref())?;
+    let (_, sub_pub) = submission::save(
+        &mut tx,
+        publication.id,
+        auth.user_id,
+        previous.as_ref(),
+        content,
+        status,
+        received_at,
     )
-    .bind(pub_row.id)
-    .bind(auth.user_id)
-    .fetch_optional(&mut *tx)
     .await?;
-
-    let sub_pub = if let Some(sub) = existing {
-        if sub.score.is_some() || sub.draft_score.is_some() {
-            return Err(AppError::Forbidden(
-                "Bài làm đã được chấm điểm nên không thể nộp lại.".to_string(),
-            ));
-        }
-        // Retracted submission (deleted_at IS NOT NULL) allows resubmission even if allow_resubmit=0 (EC-ASSIGN-RETRACT-001)
-        if sub.deleted_at.is_none() && pub_row.allow_resubmit == 0 {
-            return Err(AppError::Forbidden(
-                "Bài tập này không cho phép nộp lại.".to_string(),
-            ));
-        }
-
-        sqlx::query(
-            "UPDATE submissions SET content = ?, status = ?, submitted_at = NOW(), deleted_at = NULL, updated_at = NOW()
-             WHERE id = ?",
-        )
-        .bind(content)
-        .bind(status)
-        .bind(sub.id)
-        .execute(&mut *tx)
-        .await?;
-        sub.public_id
-    } else {
-        let new_pub = new_public_id();
-        sqlx::query(
-            "INSERT INTO submissions (public_id, assignment_publication_id, student_id, content, status, submitted_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, NOW(), NOW(), NOW())",
-        )
-        .bind(&new_pub)
-        .bind(pub_row.id)
-        .bind(auth.user_id)
-        .bind(content)
-        .bind(status)
-        .execute(&mut *tx)
-        .await?;
-        new_pub
-    };
 
     tx.commit().await?;
 
@@ -449,10 +411,11 @@ pub async fn grade_submission(
         id: u64,
         class_id: u64,
         max_score: Decimal,
+        assignment_type: String,
     }
 
     let row = sqlx::query_as::<_, SubGradeRow>(
-        "SELECT s.id, ap.class_id, a.max_score
+        "SELECT s.id, ap.class_id, a.max_score, a.type AS assignment_type
          FROM submissions s
          JOIN assignment_publications ap ON ap.id = s.assignment_publication_id
          JOIN assignments a ON a.id = ap.assignment_id
@@ -477,6 +440,11 @@ pub async fn grade_submission(
     if allowed == 0 {
         return Err(AppError::Forbidden(
             "Bạn không có quyền chấm bài của lớp này.".to_string(),
+        ));
+    }
+    if row.assignment_type == "ESSAY" {
+        return Err(AppError::Validation(
+            "Bài tự luận cần lưu nháp và công bố qua màn hình tự luận.".into(),
         ));
     }
 
@@ -601,6 +569,10 @@ pub async fn retract_submission(
     .bind(row.id)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("UPDATE submission_files SET archived_at = NOW() WHERE submission_id = ? AND archived_at IS NULL")
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
 
     Ok(Json(ApiResponse::ok(json!({ "retracted": true }))))

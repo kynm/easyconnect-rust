@@ -3,9 +3,17 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import { apiRequest } from '../services/api'
+import { useAuthStore } from '../stores/auth'
 
 const route = useRoute()
+const auth = useAuthStore()
 const section = computed(() => route.path.replace(/^\/admin\//, ''))
+const canManagePlans = computed(() => ['SUPER_ADMIN', 'ADMIN'].includes(auth.user?.default_role ?? ''))
+const canManageOrders = computed(() => ['SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN'].includes(auth.user?.default_role ?? ''))
+const canBroadcast = computed(() => ['SUPER_ADMIN', 'ADMIN', 'SUPPORT_ADMIN'].includes(auth.user?.default_role ?? ''))
+const canAssignAdministrators = computed(() => auth.user?.default_role === 'SUPER_ADMIN')
+const administrator = ref({ publicId: '', role: '', saving: false })
+const adminRoles = ['SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN', 'VIEWER', 'TEACHER']
 
 const rows = ref<any[]>([])
 const summary = ref<any | null>(null)
@@ -92,12 +100,40 @@ async function savePlan() {
 }
 
 async function sendBroadcast() {
-  const res = await apiRequest<{ recipients: number }>('/api/v1/admin/notifications', {
-    method: 'POST',
-    body: JSON.stringify(notifForm.value)
-  })
-  notifForm.value = { title: '', body: '', target_role: 'ALL', priority: 'NORMAL' }
-  msg.value = `Đã gửi thông báo đến ${res.recipients} người dùng.`
+  if (!canBroadcast.value) return
+  msg.value = null
+  err.value = null
+  try {
+    const res = await apiRequest<{ recipients: number }>('/api/v1/admin/notifications', {
+      method: 'POST',
+      body: JSON.stringify(notifForm.value)
+    })
+    notifForm.value = { title: '', body: '', target_role: 'ALL', priority: 'NORMAL' }
+    msg.value = `Đã tạo thông báo cho ${res.recipients} người dùng.`
+  } catch (error) {
+    err.value = error instanceof Error ? error.message : 'Không thể gửi thông báo.'
+  }
+}
+
+async function saveAdministrator() {
+  if (!canAssignAdministrators.value || administrator.value.saving) return
+  administrator.value.saving = true
+  err.value = null
+  try {
+    const target = administrator.value.publicId
+    await apiRequest('/api/v1/admin/administrators', {
+      method: 'POST',
+      body: JSON.stringify({ user_public_id: target, role: administrator.value.role }),
+    })
+    administrator.value.publicId = ''
+    if (auth.user?.public_id === target) await auth.fetchSession()
+    await loadSection()
+    msg.value = 'Đã lưu vai trò quản trị.'
+  } catch (error) {
+    err.value = error instanceof Error ? error.message : 'Không thể cập nhật vai trò.'
+  } finally {
+    administrator.value.saving = false
+  }
 }
 </script>
 
@@ -116,7 +152,8 @@ async function sendBroadcast() {
       <div v-if="msg" class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{{ msg }}</div>
       <div v-if="err" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ err }}</div>
 
-      <form v-if="section === 'notifications'" class="space-y-3 rounded-2xl border border-slate-200 bg-white p-6" @submit.prevent="sendBroadcast">
+      <p v-if="section === 'notifications' && !canBroadcast" class="rounded-xl border bg-white p-4 text-sm">Vai trò hiện tại không được gửi thông báo.</p>
+      <form v-if="section === 'notifications' && canBroadcast" class="space-y-3 rounded-2xl border border-slate-200 bg-white p-6" @submit.prevent="sendBroadcast">
         <h2 class="text-base font-bold text-slate-900">Phát thông báo toàn hệ thống</h2>
         <input v-model="notifForm.title" type="text" required placeholder="Tiêu đề thông báo" class="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm" />
         <textarea v-model="notifForm.body" rows="3" required placeholder="Nội dung thông báo..." class="w-full rounded-xl border border-slate-300 p-3 text-sm" />
@@ -130,7 +167,7 @@ async function sendBroadcast() {
         </div>
       </form>
 
-      <form v-if="section === 'plans'" class="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-5 sm:grid-cols-4" @submit.prevent="savePlan">
+      <form v-if="section === 'plans' && canManagePlans" class="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-5 sm:grid-cols-4" @submit.prevent="savePlan">
         <input v-model="planForm.code" type="text" required placeholder="Mã gói (vd: pro)" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
         <input v-model="planForm.name" type="text" required placeholder="Tên gói" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
         <input v-model="planForm.price_year" type="text" required placeholder="Giá/năm" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
@@ -153,6 +190,7 @@ async function sendBroadcast() {
             <tr>
               <th v-for="key in Object.keys(rows[0]).slice(0, 6)" :key="key" class="px-4 py-3">{{ key }}</th>
               <th v-if="section === 'orders'" class="px-4 py-3">Thao tác</th>
+              <th v-if="section === 'administrators' && canAssignAdministrators" class="px-4 py-3">Vai trò</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
@@ -161,11 +199,23 @@ async function sendBroadcast() {
                 {{ r[key] }}
               </td>
               <td v-if="section === 'orders'" class="px-4 py-3">
-                <div v-if="r.order_status === 'PENDING'" class="flex gap-2">
+                <div v-if="canManageOrders && ['pending', 'pending_approval'].includes(String(r.order_status).toLowerCase())" class="flex gap-2">
                   <button type="button" class="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white" @click="approveOrder(r.public_id)">Duyệt</button>
                   <button type="button" class="rounded bg-red-600 px-2.5 py-1 font-semibold text-white" @click="rejectOrder(r.public_id)">Từ chối</button>
                 </div>
                 <span v-else class="text-slate-400">{{ r.order_status }}</span>
+              </td>
+              <td v-if="section === 'administrators' && canAssignAdministrators" class="px-4 py-3">
+                <button v-if="administrator.publicId !== r.public_id" type="button" :disabled="administrator.saving"
+                  class="min-h-[44px] whitespace-nowrap rounded-lg border px-3"
+                  @click="administrator.publicId = r.public_id; administrator.role = r.default_role">Đổi vai trò</button>
+                <form v-else class="flex items-center gap-2" @submit.prevent="saveAdministrator">
+                  <select v-model="administrator.role" aria-label="Vai trò quản trị" class="min-h-[44px] rounded-lg border px-2">
+                    <option v-for="role in adminRoles" :key="role" :value="role">{{ role }}</option>
+                  </select>
+                  <button :disabled="administrator.saving" class="min-h-[44px] rounded-lg bg-blue-700 px-3 text-white">Lưu</button>
+                  <button type="button" :disabled="administrator.saving" class="min-h-[44px] rounded-lg border px-3" @click="administrator.publicId = ''">Hủy</button>
+                </form>
               </td>
             </tr>
           </tbody>

@@ -3,18 +3,22 @@ use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
 use crate::shared::{ApiResponse, new_public_id};
 use axum::extract::State;
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use utoipa::ToSchema;
 
+mod orders;
+pub mod vietqr;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/packages", get(list_packages))
         .route("/api/v1/subscription", get(current_subscription))
-        .route("/api/v1/orders", post(create_order))
+        .route("/api/v1/orders", get(orders::list).post(create_order))
+        .merge(orders::router())
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -147,35 +151,83 @@ pub async fn create_order(
         price_year: Decimal,
     }
 
+    let mut tx = state.db.begin().await?;
+    sqlx::query_scalar::<_, u64>("SELECT id FROM users WHERE id = ? FOR UPDATE")
+        .bind(auth.user_id)
+        .fetch_one(&mut *tx)
+        .await?;
     let pkg = sqlx::query_as::<_, PkgRow>(
         "SELECT id, price_year FROM easyconnect_packages WHERE UPPER(code) = UPPER(?) AND is_active = 1 LIMIT 1",
     )
     .bind(payload.package_code.trim())
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("Gói dịch vụ không tồn tại.".to_string()))?;
+
+    if pkg.price_year <= Decimal::ZERO {
+        return Err(AppError::Validation(
+            "Gói miễn phí không cần tạo đơn thanh toán.".into(),
+        ));
+    }
+    let current: Option<(u64, Decimal)> = sqlx::query_as(
+        "SELECT p.id, p.price_year FROM easyconnect_subscriptions s JOIN easyconnect_packages p ON p.id = s.package_id
+         WHERE s.user_id = ? AND s.status = 'ACTIVE' AND (s.expires_at IS NULL OR s.expires_at > NOW())
+         ORDER BY s.id DESC LIMIT 1",
+    )
+    .bind(auth.user_id).fetch_optional(&mut *tx).await?;
+    let (order_type, discount) = match current {
+        Some((id, _)) if id == pkg.id => ("RENEW", Decimal::ZERO),
+        Some((_, price)) if price > Decimal::ZERO && pkg.price_year <= price => {
+            return Err(AppError::Validation(
+                "Chỉ có thể nâng cấp lên gói cao hơn.".into(),
+            ));
+        }
+        Some((_, price)) if price > Decimal::ZERO => ("UPGRADE", price),
+        _ => ("NEW", Decimal::ZERO),
+    };
+    let amount_due = pkg.price_year - discount;
+    let pending: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT public_id, order_code, order_status, payment_status FROM easyconnect_orders
+         WHERE user_id = ? AND package_id = ? AND type = ? AND amount_due = ?
+           AND LOWER(order_status) IN ('pending', 'pending_approval') AND LOWER(payment_status) = 'unpaid'
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(auth.user_id).bind(pkg.id).bind(order_type).bind(amount_due)
+    .fetch_optional(&mut *tx).await?;
+    if let Some((public_id, order_code, order_status, payment_status)) = pending {
+        return Ok(Json(ApiResponse::ok(OrderDto {
+            public_id,
+            order_code,
+            amount_due,
+            order_status,
+            payment_status,
+        })));
+    }
 
     let public_id = new_public_id();
     let order_code = format!("EC{}", &public_id[16..]);
 
     sqlx::query(
         "INSERT INTO easyconnect_orders (public_id, order_code, user_id, package_id, type, original_amount, discount_amount, amount_due, order_status, payment_status, payment_method, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'UPGRADE', ?, 0.00, ?, 'PENDING', 'UNPAID', 'VIETQR', NOW(), NOW())",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_approval', 'unpaid', 'BANK_TRANSFER', NOW(), NOW())",
     )
     .bind(&public_id)
     .bind(&order_code)
     .bind(auth.user_id)
     .bind(pkg.id)
+    .bind(order_type)
     .bind(pkg.price_year)
-    .bind(pkg.price_year)
-    .execute(&state.db)
+    .bind(discount)
+    .bind(amount_due)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     Ok(Json(ApiResponse::ok(OrderDto {
         public_id,
         order_code,
-        amount_due: pkg.price_year,
-        order_status: "PENDING".to_string(),
-        payment_status: "UNPAID".to_string(),
+        amount_due,
+        order_status: "pending_approval".to_string(),
+        payment_status: "unpaid".to_string(),
     })))
 }

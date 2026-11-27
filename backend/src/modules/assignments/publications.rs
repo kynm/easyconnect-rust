@@ -237,6 +237,7 @@ pub(super) struct StudentAssignment {
     class_name: String,
     title: String,
     description: Option<String>,
+    instructions: Option<String>,
     assignment_type: String,
     submission_type: String,
     max_score: Decimal,
@@ -246,9 +247,16 @@ pub(super) struct StudentAssignment {
     allow_resubmit: bool,
     status: String,
     submission_status: Option<String>,
+    submission_public_id: Option<String>,
+    resubmission_locked: bool,
     content: Option<String>,
     score: Option<Decimal>,
     feedback: Option<String>,
+    submitted_files: sqlx::types::Json<Vec<serde_json::Value>>,
+    #[serde(serialize_with = "super::essays::serialize_links")]
+    prompt_files: Option<sqlx::types::Json<Vec<super::essays::Attachment>>>,
+    #[serde(serialize_with = "super::essays::serialize_links")]
+    feedback_files: Option<sqlx::types::Json<Vec<super::essays::Attachment>>>,
 }
 
 pub(super) async fn list_student_assignments(
@@ -257,12 +265,18 @@ pub(super) async fn list_student_assignments(
 ) -> AppResult<impl IntoResponse> {
     auth.require_role("student")?;
     let rows = sqlx::query_as::<_, StudentAssignment>(
-        "SELECT ap.public_id, c.name AS class_name, a.title, a.description,
+        "SELECT ap.public_id, c.name AS class_name, a.title, a.description, a.instructions,
                 a.type AS assignment_type, a.submission_type, a.max_score,
                 ap.open_at, ap.due_at, ap.allow_late, ap.allow_resubmit, ap.status,
-                s.status AS submission_status, s.content,
+                s.status AS submission_status, s.public_id AS submission_public_id,
+                (s.draft_score IS NOT NULL OR s.score IS NOT NULL) AS resubmission_locked, s.content,
+                CASE WHEN a.type = 'ESSAY' THEN a.attachments END AS prompt_files,
+                CASE WHEN a.type = 'ESSAY' AND s.result_published_at IS NOT NULL THEN s.feedback_files END AS feedback_files,
                 CASE WHEN a.type != 'ESSAY' OR s.result_published_at IS NOT NULL THEN s.score END AS score,
-                CASE WHEN a.type != 'ESSAY' OR s.result_published_at IS NOT NULL THEN s.feedback END AS feedback
+                CASE WHEN a.type != 'ESSAY' OR s.result_published_at IS NOT NULL THEN s.feedback END AS feedback,
+                COALESCE((SELECT JSON_ARRAYAGG(JSON_OBJECT('public_id', sf.public_id,
+                    'filename', sf.original_filename, 'version', sf.version))
+                    FROM submission_files sf WHERE sf.submission_id = s.id AND sf.archived_at IS NULL), JSON_ARRAY()) AS submitted_files
          FROM assignment_publications ap
          JOIN assignments a ON a.id = ap.assignment_id
          JOIN classes c ON c.id = ap.class_id
@@ -294,6 +308,11 @@ pub(super) struct TeacherSubmission {
     content: Option<String>,
     score: Option<Decimal>,
     feedback: Option<String>,
+    submitted_files: sqlx::types::Json<Vec<serde_json::Value>>,
+    draft_score: Option<Decimal>,
+    draft_feedback: Option<String>,
+    #[serde(serialize_with = "super::essays::serialize_links")]
+    feedback_files: Option<sqlx::types::Json<Vec<super::essays::Attachment>>>,
 }
 
 pub(super) async fn list_submissions(
@@ -303,7 +322,11 @@ pub(super) async fn list_submissions(
 ) -> AppResult<impl IntoResponse> {
     auth.require_role("teacher")?;
     let rows = sqlx::query_as::<_, TeacherSubmission>(
-        "SELECT s.public_id, u.name AS student_name, s.status, s.content, s.score, s.feedback
+        "SELECT s.public_id, u.name AS student_name, s.status, s.content, s.score, s.feedback, s.draft_score,
+                s.draft_feedback, COALESCE(s.draft_feedback_files, s.feedback_files) AS feedback_files,
+                COALESCE((SELECT JSON_ARRAYAGG(JSON_OBJECT('public_id', sf.public_id,
+                    'filename', sf.original_filename, 'version', sf.version))
+                    FROM submission_files sf WHERE sf.submission_id = s.id AND sf.archived_at IS NULL), JSON_ARRAY()) AS submitted_files
          FROM submissions s
          JOIN users u ON u.id = s.student_id
          JOIN assignment_publications ap ON ap.id = s.assignment_publication_id

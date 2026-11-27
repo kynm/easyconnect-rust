@@ -9,6 +9,12 @@ const classes = ref<ClassItem[]>([])
 const selectedQ = ref<string[]>([])
 const newTitle = ref('')
 const assignForm = ref({ quiz_public_id: '', class_public_id: '', duration_minutes: 45, attempt_limit: 1 })
+const openAt = ref('')
+const closeAt = ref('')
+const shuffleQuestions = ref(false)
+const shuffleOptions = ref(false)
+const scorePolicy = ref('IMMEDIATELY')
+const answerPolicy = ref('IMMEDIATELY')
 const msg = ref<string | null>(null)
 const err = ref<string | null>(null)
 
@@ -52,7 +58,15 @@ async function assignToClass() {
   try {
     await apiRequest('/api/v1/quiz-assignments', {
       method: 'POST',
-      body: JSON.stringify(assignForm.value)
+      body: JSON.stringify({
+        ...assignForm.value,
+        open_at: openAt.value ? new Date(openAt.value).toISOString() : null,
+        close_at: closeAt.value ? new Date(closeAt.value).toISOString() : null,
+        shuffle_questions: shuffleQuestions.value,
+        shuffle_options: shuffleOptions.value,
+        show_score_policy: scorePolicy.value,
+        show_answer_policy: answerPolicy.value
+      })
     })
     msg.value = 'Đã giao đề kiểm tra vào lớp!'
   } catch (e: unknown) {
@@ -100,6 +114,43 @@ async function assignToClass() {
           <div class="grid grid-cols-2 gap-3">
             <input v-model.number="assignForm.duration_minutes" type="number" min="1" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" placeholder="Phút" />
             <input v-model.number="assignForm.attempt_limit" type="number" min="1" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" placeholder="Số lượt" />
+          </div>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <label class="min-w-0 text-sm font-semibold text-slate-700">
+              Giờ mở
+              <input v-model="openAt" type="datetime-local" class="mt-1 block min-h-[44px] w-full rounded-xl border border-slate-300 px-2 text-sm" />
+            </label>
+            <label class="min-w-0 text-sm font-semibold text-slate-700">
+              Giờ đóng
+              <input v-model="closeAt" type="datetime-local" class="mt-1 block min-h-[44px] w-full rounded-xl border border-slate-300 px-2 text-sm" />
+            </label>
+          </div>
+          <p class="text-xs text-slate-500">Giờ theo thiết bị của bạn. Có thể để trống nếu không đặt lịch.</p>
+          <label class="flex min-h-[44px] items-center gap-2 text-sm">
+            <input v-model="shuffleQuestions" type="checkbox" />
+            Trộn thứ tự câu hỏi
+          </label>
+          <label class="flex min-h-[44px] items-center gap-2 text-sm">
+            <input v-model="shuffleOptions" type="checkbox" />
+            Trộn thứ tự lựa chọn
+          </label>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <label class="min-w-0 text-sm font-semibold text-slate-700">
+              Công bố điểm
+              <select v-model="scorePolicy" class="mt-1 block min-h-[44px] w-full rounded-xl border border-slate-300 px-2 text-sm">
+                <option value="IMMEDIATELY">Sau khi nộp</option>
+                <option value="AFTER_CLOSE">Khi bài kiểm tra đóng</option>
+                <option value="TEACHER_PUBLISH">Khi giáo viên công bố</option>
+              </select>
+            </label>
+            <label class="min-w-0 text-sm font-semibold text-slate-700">
+              Hiển thị đáp án
+              <select v-model="answerPolicy" class="mt-1 block min-h-[44px] w-full rounded-xl border border-slate-300 px-2 text-sm">
+                <option value="IMMEDIATELY">Sau khi nộp</option>
+                <option value="AFTER_CLOSE">Khi bài kiểm tra đóng</option>
+                <option value="NEVER">Ẩn đáp án</option>
+              </select>
+            </label>
           </div>
           <button type="submit" class="min-h-[44px] rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white">Giao đề ngay</button>
         </form>

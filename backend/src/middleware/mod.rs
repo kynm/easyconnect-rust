@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
 
 static LOGIN_BUCKETS: OnceLock<Mutex<HashMap<String, Vec<Instant>>>> = OnceLock::new();
 
@@ -52,7 +53,9 @@ pub async fn auth_rate_limit(req: Request, next: Next) -> Response {
 /// Attach defense-in-depth security headers and `X-Robots-Tag: noindex, nofollow` on private routes.
 pub async fn security_headers(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
-    let has_link_token = path.starts_with("/j/") || path.starts_with("/reset-password/");
+    let has_link_token = path.starts_with("/j/")
+        || path == "/reset-password"
+        || path.starts_with("/reset-password/");
     let is_private = has_link_token
         || path.starts_with("/api/")
         || path.starts_with("/teacher")
@@ -125,4 +128,33 @@ pub async fn metrics_middleware(
     }
 
     res
+}
+
+/// Require `X-Gateway-Secret` when `GATEWAY_SHARED_SECRET` is configured, preventing direct origin bypass.
+pub async fn gateway_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let Some(expected) = state.config.gateway_shared_secret.as_deref() else {
+        return next.run(req).await;
+    };
+
+    let path = req.uri().path();
+    let is_local_probe = matches!(path, "/health/live" | "/health/ready" | "/up" | "/metrics")
+        && !req.headers().contains_key("cf-ray");
+    if is_local_probe {
+        return next.run(req).await;
+    }
+
+    let provided = req
+        .headers()
+        .get("x-gateway-secret")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    let valid = provided.len() == expected.len()
+        && bool::from(provided.as_bytes().ct_eq(expected.as_bytes()));
+    if !valid {
+        return AppError::Forbidden("Direct origin access is forbidden.".to_string())
+            .into_response();
+    }
+
+    next.run(req).await
 }

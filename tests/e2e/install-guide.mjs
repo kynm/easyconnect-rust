@@ -20,11 +20,9 @@ try {
   await desktop.setViewport({ width: 1366, height: 768 })
   await desktop.goto(url)
   await desktop.waitForSelector(guide('desktop'))
-  await desktop.waitForFunction(() => {
-    const qr = document.querySelector('img[src$="/guide-qr.png"]')
-    qr?.scrollIntoView()
-    return Boolean(qr?.naturalWidth)
-  })
+  assert.equal(await desktop.$(guide('desktop') + ' img[src$="/guide-qr.png"]'), null)
+  assert.ok(await desktop.$eval(guide('desktop'),
+    (section, installUrl) => section.textContent.includes(installUrl), url))
   const deviceSelector = 'button[aria-controls="install-device-selector"]'
   await desktop.click(deviceSelector)
   assert.equal(await desktop.$eval(deviceSelector, button => button.getAttribute('aria-expanded')), 'true')
@@ -50,7 +48,7 @@ try {
   await mobile.click('[data-guide-choice="android-samsung"]')
   await mobile.waitForSelector(guide('android-samsung'))
   assert.deepEqual(errors, [])
-  console.log('PASS desktop and iPhone guide selection, guide images, poster dialog and FAQ')
+  console.log('PASS desktop and iPhone guide selection, environment-specific install link, poster dialog and FAQ')
 } finally {
   await browser.close()
 }

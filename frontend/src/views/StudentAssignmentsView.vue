@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
-import { apiRequest } from '../services/api'
+import { apiRequest, apiUpload } from '../services/api'
 
 interface AssignmentItem {
   public_id: string
   title: string
   description: string | null
+  instructions: string | null
   class_name: string
   max_score: string
   submission_type: string
@@ -17,9 +18,14 @@ interface AssignmentItem {
   allow_resubmit: boolean
   status: string
   submission_status: string | null
+  submission_public_id: string | null
+  resubmission_locked: boolean
   content: string | null
   score: string | null
   feedback: string | null
+  submitted_files: Array<{ public_id: string; filename: string; version: number }>
+  prompt_files: Array<{ index: number; name: string }>
+  feedback_files: Array<{ index: number; name: string }>
 }
 
 const assignments = ref<AssignmentItem[]>([])
@@ -29,6 +35,8 @@ const submitError = ref('')
 const message = ref('')
 const active = ref<string | null>(null)
 const content = ref('')
+const attachments = ref<File[]>([])
+let requestKey: string | null = null
 const saving = ref(false)
 
 async function load() {
@@ -46,32 +54,55 @@ onMounted(async () => {
 })
 
 function acceptsText(item: AssignmentItem) {
-  return item.assignment_type === 'HOMEWORK' && item.submission_type !== 'FILE'
+  return item.assignment_type === 'HOMEWORK' && ['TEXT', 'ONLINE_TEXT', 'BOTH', 'ALL'].includes(item.submission_type)
+}
+
+function acceptsFiles(item: AssignmentItem) {
+  return item.assignment_type === 'ESSAY' || ['FILE', 'FILE_UPLOAD', 'BOTH', 'ALL'].includes(item.submission_type)
 }
 
 function canSubmit(item: AssignmentItem) {
   const now = Date.now()
-  return acceptsText(item) && item.status === 'PUBLISHED' &&
+  return (acceptsText(item) || acceptsFiles(item)) && item.status === 'PUBLISHED' &&
     (!item.open_at || now >= Date.parse(item.open_at)) &&
     (!item.due_at || item.allow_late || now <= Date.parse(item.due_at)) &&
-    (!item.submission_status || (item.allow_resubmit && item.submission_status !== 'GRADED'))
+    (!item.submission_status || (item.allow_resubmit && !item.resubmission_locked && item.submission_status !== 'GRADED'))
 }
 
 function edit(item: AssignmentItem) {
   active.value = item.public_id
   content.value = item.content ?? ''
+  attachments.value = []
+  requestKey = null
   submitError.value = ''
   message.value = ''
 }
 
-async function submit() {
+function selectFiles(event: Event) {
+  attachments.value = Array.from((event.target as HTMLInputElement).files ?? [])
+  requestKey = null
+}
+
+async function submit(item: AssignmentItem) {
   if (!active.value || saving.value) return
   submitError.value = ''
   saving.value = true
   try {
-    await apiRequest(`/api/v1/submissions/${encodeURIComponent(active.value)}`, {
-      method: 'POST', body: JSON.stringify({ content: content.value.trim() })
-    })
+    const publication = encodeURIComponent(active.value)
+    if (attachments.value.length) {
+      const maxFiles = item.assignment_type === 'ESSAY' ? 5 : 10
+      if (attachments.value.length > maxFiles) throw new Error(`Chọn tối đa ${maxFiles} tệp.`)
+      const body = new FormData()
+      requestKey ??= crypto.randomUUID()
+      body.set('request_key', requestKey)
+      if (acceptsText(item)) body.set('content', content.value.trim())
+      for (const file of attachments.value) body.append('file', file)
+      await apiUpload(`/api/v1/assignments/${publication}/submissions/upload`, body)
+    } else {
+      await apiRequest(`/api/v1/submissions/${publication}`, {
+        method: 'POST', body: JSON.stringify({ content: content.value.trim() })
+      })
+    }
     active.value = null
     message.value = 'Đã nộp bài thành công.'
     await load()
@@ -124,24 +155,45 @@ async function submit() {
           <p v-if="item.description" class="mt-2 whitespace-pre-wrap break-words text-sm text-slate-600">
             {{ item.description }}
           </p>
+          <p v-if="item.instructions" class="mt-2 whitespace-pre-wrap break-words text-sm">{{ item.instructions }}</p>
+          <ul v-if="item.prompt_files.length" class="mt-2 space-y-1 text-sm">
+            <li v-for="file in item.prompt_files" :key="file.index">
+              <a :href="`/api/v1/essay-assessments/${item.public_id}/files/${file.index}`" class="break-all text-blue-700 underline">Tệp đề {{ file.name }}</a>
+            </li>
+          </ul>
           <p class="mt-3 text-xs text-slate-500">Thang điểm: {{ item.max_score }}</p>
           <p v-if="item.score !== null" class="mt-2 font-semibold text-blue-700">Điểm: {{ item.score }}</p>
           <p v-if="item.feedback" class="mt-2 whitespace-pre-wrap break-words text-sm">Nhận xét: {{ item.feedback }}</p>
-          <details v-if="item.content" class="mt-2 text-sm">
+          <ul v-if="item.feedback_files.length && item.submission_public_id" class="mt-2 space-y-1 text-sm">
+            <li v-for="file in item.feedback_files" :key="file.index">
+              <a :href="`/api/v1/essay-submissions/${item.submission_public_id}/feedback/${file.index}`" class="break-all text-blue-700 underline">Phản hồi {{ file.name }}</a>
+            </li>
+          </ul>
+          <details v-if="item.content || item.submitted_files.length" class="mt-2 text-sm">
             <summary class="cursor-pointer">Xem bài đã nộp</summary>
             <p class="mt-2 whitespace-pre-wrap break-words">{{ item.content }}</p>
+            <ul v-if="item.submitted_files.length" class="mt-2 space-y-1">
+              <li v-for="file in item.submitted_files" :key="file.public_id">
+                <a :href="`/api/v1/submission-files/${file.public_id}/download`" class="break-all text-blue-700 underline">{{ file.filename }}</a>
+              </li>
+            </ul>
           </details>
           <button v-if="canSubmit(item) && active !== item.public_id" type="button" class="mt-2 min-h-[44px] font-semibold text-blue-700" @click="edit(item)">
             {{ item.submission_status ? 'Nộp lại' : 'Làm bài' }}
           </button>
           <p v-if="!acceptsText(item)" class="mt-2 text-sm text-slate-600">Bài tập yêu cầu nộp tệp.</p>
-          <form v-if="active === item.public_id" class="mt-3 space-y-2" @submit.prevent="submit">
+          <form v-if="active === item.public_id" class="mt-3 space-y-2" @submit.prevent="submit(item)">
             <p v-if="submitError" role="alert" class="text-sm text-red-700">{{ submitError }}</p>
-            <label class="block text-sm font-semibold">Nội dung bài làm
-              <textarea v-model="content" rows="5" required maxlength="10000" class="mt-1 block w-full rounded-lg border p-2 font-normal" />
+            <label v-if="acceptsText(item)" class="block text-sm font-semibold">Nội dung bài làm
+              <textarea v-model="content" rows="5" :required="!attachments.length" maxlength="10000" class="mt-1 block w-full rounded-lg border p-2 font-normal" @input="requestKey = null" />
+            </label>
+            <label v-if="acceptsFiles(item)" class="block text-sm font-semibold">
+              Tệp bài làm
+              <input type="file" multiple :required="!acceptsText(item)" :accept="item.assignment_type === 'ESSAY' ? '.pdf,.docx,.jpg,.jpeg,.png' : '.pdf,.docx,.xlsx,.pptx,.zip,.jpg,.jpeg,.png,.webp'"
+                class="mt-1 block min-h-[44px] w-full rounded-lg border px-2 py-2 text-xs font-normal" @change="selectFiles" />
             </label>
             <button type="button" :disabled="saving" class="mr-2 min-h-[44px] rounded-lg border px-3" @click="active = null">Hủy</button>
-            <button type="submit" :disabled="saving || !content.trim()" class="min-h-[44px] rounded-lg bg-blue-600 px-3 font-semibold text-white disabled:opacity-50">Nộp bài</button>
+            <button type="submit" :disabled="saving || (!attachments.length && (!acceptsText(item) || !content.trim()))" class="min-h-[44px] rounded-lg bg-blue-600 px-3 font-semibold text-white disabled:opacity-50">Nộp bài</button>
           </form>
         </article>
       </div>

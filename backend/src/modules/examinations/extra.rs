@@ -248,7 +248,7 @@ pub async fn review_attempt(
     struct AttemptMeta {
         id: u64,
         student_id: u64,
-        owner_teacher_id: u64,
+        staff_can_review: bool,
         status: String,
         final_score: Decimal,
         #[sqlx(flatten)]
@@ -257,7 +257,11 @@ pub async fn review_attempt(
     }
 
     let meta = sqlx::query_as::<_, AttemptMeta>(
-        "SELECT qa.id, qa.student_id, c.owner_teacher_id, qa.status, qa.final_score, q.title AS quiz_title,
+        "SELECT qa.id, qa.student_id, qa.status, qa.final_score, q.title AS quiz_title,
+                ((c.workspace_id IS NULL OR c.workspace_id = ?)
+                  AND (c.owner_teacher_id = ? OR EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id
+                       AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT'))))
+                AS staff_can_review,
                 qas.show_score_policy, qas.show_answer_policy, qas.status AS assignment_status,
                 COALESCE(qso.close_at, qas.close_at) AS effective_close_at, qa.graded_at,
                 EXISTS(SELECT 1 FROM attempt_questions aq
@@ -269,20 +273,25 @@ pub async fn review_attempt(
          LEFT JOIN quiz_student_overrides qso ON qso.quiz_assignment_id = qas.id AND qso.student_id = qa.student_id
          WHERE qa.public_id = ? LIMIT 1",
     )
+    .bind(auth.active_workspace_id)
+    .bind(auth.user_id)
+    .bind(auth.user_id)
     .bind(&attempt_pub)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy bài làm.".to_string()))?;
 
-    let is_teacher = meta.owner_teacher_id == auth.user_id || auth.is_admin();
+    let is_teacher =
+        (auth.require_role("teacher").is_ok() && meta.staff_can_review) || auth.is_admin();
     if !is_teacher && meta.student_id != auth.user_id {
         return Err(AppError::Forbidden(
             "Bạn không có quyền xem bài làm này.".to_string(),
         ));
     }
 
-    let show_score = is_teacher || meta.access.can_show_score(&meta.status);
-    let show_answers = is_teacher || meta.access.can_show_answers(&meta.status);
+    let finalized = meta.status != "IN_PROGRESS";
+    let show_score = finalized && (is_teacher || meta.access.can_show_score(&meta.status));
+    let show_answers = finalized && (is_teacher || meta.access.can_show_answers(&meta.status));
 
     #[derive(FromRow)]
     struct QRow {
@@ -294,16 +303,21 @@ pub async fn review_attempt(
         student_answer: Option<sqlx::types::Json<Value>>,
         is_correct: Option<i8>,
         awarded_score: Option<Decimal>,
+        attempt_question_group_id: Option<u64>,
+        blank_number: Option<u32>,
+        teacher_comment: Option<String>,
     }
 
     let qrows = sqlx::query_as::<_, QRow>(
         "SELECT display_order, question_type, content AS question_content_snapshot, score, options_snapshot,
-                student_answer, is_correct, earned_score AS awarded_score
+                student_answer, is_correct, earned_score AS awarded_score, attempt_question_group_id,
+                blank_number, teacher_comment
          FROM attempt_questions WHERE quiz_attempt_id = ? ORDER BY display_order ASC",
     )
     .bind(meta.id)
     .fetch_all(&state.db)
     .await?;
+    let groups = super::attempt_groups(&state.db, meta.id).await?;
 
     let items: Vec<Value> = qrows
         .into_iter()
@@ -320,11 +334,14 @@ pub async fn review_attempt(
                 "display_order": q.display_order,
                 "question_type": q.question_type,
                 "content": q.question_content_snapshot,
+                "group": q.attempt_question_group_id.and_then(|id| groups.get(&id)).map(super::StoredAttemptGroup::dto),
+                "blank_number": q.blank_number,
                 "max_score": q.score,
-                "options": super::present_options(&options, show_answers),
+                "options": super::visible_options(&q.question_type, &options, show_answers),
                 "student_answer": student_answer,
                 "is_correct": if show_answers { q.is_correct.map(|v| v == 1) } else { None },
                 "awarded_score": if show_score && show_answers { q.awarded_score } else { None },
+                "teacher_comment": if show_score && show_answers { q.teacher_comment } else { None },
             })
         })
         .collect();
@@ -413,41 +430,47 @@ pub async fn quiz_analytics(
 
     #[derive(FromRow)]
     struct QStatRow {
-        display_order: u32,
+        original_question_id: u64,
+        quiz_order: Option<u32>,
         question_content_snapshot: String,
         is_correct: Option<i8>,
     }
     let qstats = sqlx::query_as::<_, QStatRow>(
-        "SELECT aq.display_order, aq.content AS question_content_snapshot, aq.is_correct
+        "SELECT aq.original_question_id, qq.sort_order AS quiz_order,
+                aq.content AS question_content_snapshot, aq.is_correct
          FROM attempt_questions aq
          JOIN quiz_attempts qa ON qa.id = aq.quiz_attempt_id
          JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
+         LEFT JOIN quiz_questions qq ON qq.quiz_id = qas.quiz_id AND qq.question_id = aq.original_question_id
          WHERE qas.quiz_id = ? AND qa.status IN ('SUBMITTED', 'GRADED', 'TIMED_OUT', 'EXPIRED_SUBMITTED')",
     )
     .bind(quiz.id)
     .fetch_all(&state.db)
     .await?;
 
-    let mut per_q: HashMap<u32, (String, usize, usize)> = HashMap::new();
+    let mut per_q: HashMap<(u64, String), (u32, usize, usize)> = HashMap::new();
     for r in qstats {
         let entry = per_q
-            .entry(r.display_order)
-            .or_insert_with(|| (r.question_content_snapshot, 0, 0));
+            .entry((r.original_question_id, r.question_content_snapshot))
+            .or_insert((r.quiz_order.unwrap_or(u32::MAX), 0, 0));
         entry.1 += 1;
         if r.is_correct == Some(1) {
             entry.2 += 1;
         }
     }
-    let mut question_breakdown: Vec<Value> = per_q
+    let mut questions: Vec<_> = per_q.into_iter().collect();
+    questions.sort_by(|(key_a, a), (key_b, b)| (a.0, key_a).cmp(&(b.0, key_b)));
+    let question_breakdown: Vec<Value> = questions
         .into_iter()
-        .map(|(order, (text, total, correct))| {
+        .enumerate()
+        .map(|(index, ((_, text), (_, total, correct)))| {
             let rate = if total > 0 {
                 ((correct as f64 / total as f64) * 1000.0).round() / 10.0
             } else {
                 0.0
             };
             json!({
-                "display_order": order,
+                "display_order": index + 1,
                 "content": text,
                 "answered_count": total,
                 "correct_count": correct,
@@ -455,7 +478,37 @@ pub async fn quiz_analytics(
             })
         })
         .collect();
-    question_breakdown.sort_by_key(|v| v["display_order"].as_u64().unwrap_or(0));
+
+    #[derive(FromRow, Serialize)]
+    struct AnalyticsAttempt {
+        public_id: String,
+        student_name: String,
+        class_name: String,
+        final_score: Decimal,
+        status: String,
+        has_written_answers: bool,
+    }
+    let recent_attempts = sqlx::query_as::<_, AnalyticsAttempt>(
+        "SELECT qa.public_id, u.name AS student_name, c.name AS class_name, qa.final_score, qa.status,
+                EXISTS(SELECT 1 FROM attempt_questions aq WHERE aq.quiz_attempt_id = qa.id
+                    AND aq.question_type IN ('SHORT_ANSWER','ESSAY')) AS has_written_answers
+         FROM quiz_attempts qa
+         JOIN quiz_assignments qas ON qas.id = qa.quiz_assignment_id
+         JOIN users u ON u.id = qa.student_id
+         JOIN classes c ON c.id = qas.class_id
+         WHERE qas.quiz_id = ? AND qa.status IN ('SUBMITTED', 'GRADED', 'TIMED_OUT')
+           AND (c.workspace_id IS NULL OR c.workspace_id = ?)
+           AND (c.owner_teacher_id = ? OR EXISTS (
+               SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = ?
+                 AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')))
+         ORDER BY qa.submitted_at DESC, qa.id DESC LIMIT 100",
+    )
+    .bind(quiz.id)
+    .bind(auth.active_workspace_id)
+    .bind(auth.user_id)
+    .bind(auth.user_id)
+    .fetch_all(&state.db)
+    .await?;
 
     Ok(Json(ApiResponse::ok(json!({
         "quiz_public_id": public_id,
@@ -472,7 +525,8 @@ pub async fn quiz_analytics(
             "from_75_to_89": buckets[3],
             "above_90": buckets[4]
         },
-        "question_breakdown": question_breakdown
+        "question_breakdown": question_breakdown,
+        "recent_attempts": recent_attempts
     }))))
 }
 

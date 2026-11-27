@@ -7,6 +7,7 @@ interface AttemptQuestion {
   display_order: number
   question_type: string
   content: string
+  group: { title: string; content: string } | null
   score: string
   options: Array<{ public_id: string; content: string; sort_order: number }>
   student_answer: string | Array<string | null> | null
@@ -30,7 +31,11 @@ const remainingSeconds = ref(0)
 const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 const submittedResult = ref<{ status: string; final_score: string | null } | null>(null)
 const error = ref<string | null>(null)
+const submitting = ref(false)
 let timerHandle: number | null = null
+let saveTimer: number | undefined
+let saving: Promise<boolean> | null = null
+const pending = new Map<number, { student_answer: AttemptQuestion['student_answer']; flagged_for_review: boolean }>()
 
 const currentQuestion = computed(() => attempt.value?.questions[currentIndex.value] ?? null)
 
@@ -60,6 +65,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.clearTimeout(saveTimer)
   if (timerHandle !== null) {
     window.clearInterval(timerHandle)
   }
@@ -72,8 +78,8 @@ function isOptionSelected(question: AttemptQuestion, optionId: string): boolean 
   return question.student_answer === optionId
 }
 
-async function selectOption(question: AttemptQuestion, optionId: string) {
-  if (!attempt.value || submittedResult.value) return
+function selectOption(question: AttemptQuestion, optionId: string) {
+  if (!attempt.value || submittedResult.value || submitting.value) return
   const isMulti =
     question.question_type.toUpperCase() === 'MULTIPLE_CHOICE' ||
     question.question_type.toUpperCase() === 'MULTI_SELECT'
@@ -92,30 +98,53 @@ async function selectOption(question: AttemptQuestion, optionId: string) {
   } else {
     nextAnswer = optionId
   }
-  question.student_answer = nextAnswer
+  queueAnswer(question, nextAnswer)
+  void flushAnswers()
+}
+
+function acceptsText(question: AttemptQuestion) {
+  return ['FILL_BLANK', 'SHORT_ANSWER', 'ESSAY'].includes(question.question_type)
+}
+
+function queueAnswer(question: AttemptQuestion, answer: AttemptQuestion['student_answer']) {
+  question.student_answer = answer
+  pending.set(question.display_order, { student_answer: answer, flagged_for_review: question.flagged_for_review })
   saveStatus.value = 'saving'
-  try {
-    const res = await apiRequest<{ saved: boolean; remaining_seconds: number }>(
-      `/api/v1/attempts/${attempt.value.attempt_public_id}/answers`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          display_order: question.display_order,
-          student_answer: nextAnswer,
-          flagged_for_review: question.flagged_for_review
-        })
+  window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(() => void flushAnswers(), 450)
+}
+
+function flushAnswers() {
+  window.clearTimeout(saveTimer)
+  if (saving) return saving
+  const attemptId = attempt.value?.attempt_public_id
+  if (!attemptId || !pending.size) return Promise.resolve(true)
+  saving = (async () => {
+    for (const [position, answer] of pending) {
+      pending.delete(position)
+      try {
+        const res = await apiRequest<{ remaining_seconds: number }>(
+          `/api/v1/attempts/${attemptId}/answers`,
+          { method: 'POST', body: JSON.stringify({ display_order: position, ...answer }) }
+        )
+        remainingSeconds.value = res.remaining_seconds
+      } catch {
+        if (!pending.has(position)) pending.set(position, answer)
+        saveStatus.value = 'error'
+        return false
       }
-    )
-    remainingSeconds.value = res.remaining_seconds
+    }
     saveStatus.value = 'saved'
-  } catch {
-    saveStatus.value = 'error'
-  }
+    return true
+  })().finally(() => { saving = null })
+  return saving
 }
 
 async function submitExam() {
-  if (!attempt.value || submittedResult.value) return
+  if (!attempt.value || submittedResult.value || submitting.value) return
+  submitting.value = true
   try {
+    if (!(await flushAnswers())) return
     const res = await apiRequest<{ status: string; final_score: string | null }>(
       `/api/v1/attempts/${attempt.value.attempt_public_id}/submit`,
       { method: 'POST' }
@@ -126,6 +155,8 @@ async function submitExam() {
     }
   } catch (e: unknown) {
     error.value = e instanceof Error ? e.message : 'Không thể nộp bài.'
+  } finally {
+    submitting.value = false
   }
 }
 </script>
@@ -172,6 +203,7 @@ async function submitExam() {
             </span>
             <button
               type="button"
+              :disabled="submitting"
               class="min-h-[44px] rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700"
               @click="submitExam"
             >
@@ -181,11 +213,23 @@ async function submitExam() {
         </header>
 
         <section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div v-if="currentQuestion.group" class="mb-4 rounded-xl bg-slate-50 p-4">
+            <h2 class="font-semibold text-slate-900">{{ currentQuestion.group.title }}</h2>
+            <p class="mt-2 whitespace-pre-wrap break-words text-sm text-slate-700">{{ currentQuestion.group.content }}</p>
+          </div>
           <p class="whitespace-pre-wrap text-base font-medium text-slate-900">
             {{ currentQuestion.content }}
           </p>
 
-          <div class="mt-5 space-y-3">
+          <label v-if="acceptsText(currentQuestion)" class="mt-5 block text-sm font-semibold">
+            Câu trả lời
+            <textarea :key="currentQuestion.display_order"
+              :value="typeof currentQuestion.student_answer === 'string' ? currentQuestion.student_answer : ''"
+              :rows="currentQuestion.question_type === 'FILL_BLANK' ? 2 : 6"
+              :disabled="submitting" maxlength="20000" class="mt-1 block w-full rounded-xl border p-3 font-normal"
+              @input="queueAnswer(currentQuestion, ($event.target as HTMLTextAreaElement).value)" @blur="flushAnswers" />
+          </label>
+          <div v-else class="mt-5 space-y-3">
             <button
               v-for="opt in currentQuestion.options"
               :key="opt.public_id"

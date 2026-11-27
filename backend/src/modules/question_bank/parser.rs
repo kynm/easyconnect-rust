@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
+const MAX_XML_BYTES: u64 = 24 * 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ParsedOption {
     pub content: String,
@@ -82,14 +84,8 @@ fn extract_docx_paragraphs(bytes: &[u8]) -> Result<Vec<String>, String> {
     let cursor = Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(cursor)
         .map_err(|_| "Tệp .docx không hợp lệ (ZIP lỗi).".to_string())?;
-    let mut doc_xml = archive
-        .by_name("word/document.xml")
-        .map_err(|_| "Không tìm thấy word/document.xml trong tệp .docx.".to_string())?;
-
-    let mut xml_str = String::new();
-    doc_xml
-        .read_to_string(&mut xml_str)
-        .map_err(|_| "Không đọc được nội dung XML của tệp .docx.".to_string())?;
+    let xml_str = read_optional_zip_string(&mut archive, "word/document.xml")?
+        .ok_or_else(|| "Không tìm thấy word/document.xml trong tệp .docx.".to_string())?;
 
     let mut reader = Reader::from_str(&xml_str);
     reader.config_mut().trim_text(false);
@@ -135,11 +131,11 @@ fn parse_xlsx_bytes(title: &str, bytes: &[u8]) -> Result<ParsedExamDocument, Str
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|_| "Tệp .xlsx không hợp lệ.".to_string())?;
 
-    let shared_strings = read_optional_zip_string(&mut archive, "xl/sharedStrings.xml")
+    let shared_strings = read_optional_zip_string(&mut archive, "xl/sharedStrings.xml")?
         .map(|xml| extract_shared_strings(&xml))
         .unwrap_or_default();
 
-    let sheet_xml = read_optional_zip_string(&mut archive, "xl/worksheets/sheet1.xml")
+    let sheet_xml = read_optional_zip_string(&mut archive, "xl/worksheets/sheet1.xml")?
         .ok_or_else(|| "Không tìm thấy xl/worksheets/sheet1.xml trong tệp .xlsx.".to_string())?;
 
     let rows = extract_xlsx_rows(&sheet_xml, &shared_strings)?;
@@ -243,11 +239,24 @@ fn parse_xlsx_bytes(title: &str, bytes: &[u8]) -> Result<ParsedExamDocument, Str
 fn read_optional_zip_string(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     name: &str,
-) -> Option<String> {
-    let mut entry = archive.by_name(name).ok()?;
+) -> Result<Option<String>, String> {
+    let entry = match archive.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(_) => return Err("Không đọc được mục XML trong tệp.".into()),
+    };
+    if entry.size() > MAX_XML_BYTES {
+        return Err("Nội dung XML sau giải nén vượt 24 MiB.".into());
+    }
     let mut out = String::new();
-    entry.read_to_string(&mut out).ok()?;
-    Some(out)
+    entry
+        .take(MAX_XML_BYTES + 1)
+        .read_to_string(&mut out)
+        .map_err(|_| "Không đọc được nội dung XML trong tệp.".to_string())?;
+    if out.len() as u64 > MAX_XML_BYTES {
+        return Err("Nội dung XML sau giải nén vượt 24 MiB.".into());
+    }
+    Ok(Some(out))
 }
 
 fn extract_shared_strings(xml: &str) -> Vec<String> {

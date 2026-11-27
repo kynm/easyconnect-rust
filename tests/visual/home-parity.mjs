@@ -8,12 +8,17 @@ const require = createRequire(resolve(legacyRoot, 'package.json'))
 const puppeteer = require('puppeteer-core')
 const browserPath = process.env.BROWSER_BINARY ??
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
-const output = resolve(process.env.EC_VISUAL_OUTPUT ?? 'target/visual-parity')
-const targets = [
+const publicDomains = process.argv.includes('--public-domains')
+const output = resolve(process.env.EC_VISUAL_OUTPUT ??
+  (publicDomains ? 'target/migration-qa/public-domains' : 'target/visual-parity'))
+const targets = publicDomains ? [
+  ['laravel', 'https://connect.easycheck.io.vn'],
+  ['rust', 'https://connectrust.easycheck.io.vn']
+] : [
   ['laravel', process.env.EC_VISUAL_LEGACY ?? 'http://127.0.0.1:18765'],
   ['rust', process.env.EC_VISUAL_RUST ?? 'http://127.0.0.1:5173']
 ]
-const viewportSizes = [[360, 800], [390, 844], [430, 932], [768, 1024], [1366, 768], [1920, 1080]]
+const viewportSizes = [[360, 800], [375, 812], [390, 844], [430, 932], [768, 1024], [1366, 768], [1440, 900], [1920, 1080]]
 const publicPages = [
   ['/login', 'input[autocomplete="current-password"]'],
   ['/register', 'input[name="password_confirmation"]'],
@@ -46,11 +51,15 @@ const publicPages = [
 const failures = []
 const blocked = []
 const observations = []
+const routes = publicDomains ? publicPages.filter(([route]) =>
+  ['/login', '/register', '/tinh-nang', '/huong-dan-cai-dat', '/pricing'].includes(route)) : publicPages
 
-for (const [, address] of targets) {
-  const url = new URL(address)
-  assert.equal(url.protocol, 'http:')
-  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname), 'Use local fixtures')
+if (!publicDomains) {
+  for (const [, address] of targets) {
+    const url = new URL(address)
+    assert.equal(url.protocol, 'http:')
+    assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname), 'Use local fixtures')
+  }
 }
 await mkdir(output, { recursive: true })
 const browser = await puppeteer.launch({ executablePath: browserPath, headless: true })
@@ -65,7 +74,8 @@ try {
     await page.setRequestInterception(true)
     page.on('request', request => {
       const url = new URL(request.url())
-      if (url.origin === origin || ['fonts.googleapis.com', 'fonts.gstatic.com'].includes(url.hostname)) {
+      if (['GET', 'HEAD'].includes(request.method()) &&
+          (url.origin === origin || ['fonts.googleapis.com', 'fonts.gstatic.com'].includes(url.hostname))) {
         return request.continue()
       }
       return request.abort()
@@ -81,6 +91,7 @@ try {
       try {
         const response = await page.goto(origin, { waitUntil: 'load', timeout: 15000 })
         assert.equal(response?.status(), 200)
+        await page.waitForFunction(() => Boolean(document.querySelector('.ec-hero-art img')?.naturalWidth))
         await page.evaluate(() => document.fonts.ready.then(() => undefined))
         const layout = await page.evaluate(() => ({
           width: document.documentElement.clientWidth,
@@ -97,7 +108,7 @@ try {
         const mobile = await page.$eval(toggle, element => getComputedStyle(element).display !== 'none')
         const hasMenuBinding = await page.$eval(toggle, element => element.hasAttribute('aria-expanded'))
         if (mobile && !hasMenuBinding && name === 'laravel') {
-          blocked.push({ name, width, state: 'menu', reason: 'The fixture rendered Alpine directives without initialising the menu' })
+          blocked.push({ name, width, state: 'menu', reason: 'Alpine menu bindings were not initialised in the test browser' })
           const restored = await page.addStyleTag({ content: '#home-mobile-menu, header svg[x-cloak] { display: none !important; }' })
           await page.screenshot({ path: resolve(output, `${name}-home-normalized-${width}.png`) })
           await restored.evaluate(element => element.remove())
@@ -124,7 +135,7 @@ try {
         page.off('pageerror', onError)
       }
 
-      for (const [route, selector] of publicPages) {
+      for (const [route, selector] of routes) {
         errors.length = 0
         page.on('pageerror', onError)
         try {
@@ -144,7 +155,7 @@ try {
               return dialog && getComputedStyle(dialog).display !== 'none'
             })
             if (uninitialisedOverlay) {
-              blocked.push({ name, route, width, state: 'lightbox', reason: 'Alpine did not initialise the fixture lightbox' })
+              blocked.push({ name, route, width, state: 'lightbox', reason: 'The Alpine lightbox was still open before interaction in the test browser' })
               const collapsed = await page.addStyleTag({ content: '[x-cloak] { display: none !important; }' })
               await page.screenshot({ path: resolve(output, `${captureName}-normalized-${width}.png`) })
               await collapsed.evaluate(element => element.remove())

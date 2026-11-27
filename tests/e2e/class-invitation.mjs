@@ -19,9 +19,14 @@ const accounts = ['TEACHER', 'STUDENT'].map(role => ({
 
 async function post(page, endpoint, request) {
   const response = await page.evaluate(async ({ endpoint, request }) => {
+    const headers = { 'Content-Type': 'application/json' }
+    if (endpoint !== '/api/v1/auth/register') {
+      const session = await fetch('/api/v1/auth/session', { cache: 'no-store' })
+      headers['x-csrf-token'] = session.headers.get('x-csrf-token')
+    }
     const result = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(request)
     })
     const json = await result.json()

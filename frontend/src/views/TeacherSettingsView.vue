@@ -30,7 +30,7 @@ async function addDomain() {
       body: JSON.stringify({ hostname: hostname.value })
     })
     hostname.value = ''
-    msg.value = 'Đã thêm tên miền mới! Vui lòng trỏ CNAME và kiểm tra DNS.'
+    msg.value = 'Đã thêm tên miền. Hãy cấu hình CNAME và bản ghi TXT bên dưới rồi kiểm tra DNS.'
     await load()
   } catch (e: unknown) {
     err.value = e instanceof Error ? e.message : 'Không thể thêm tên miền.'
@@ -38,12 +38,24 @@ async function addDomain() {
 }
 
 async function verifyDomain(pub: string) {
-  const res = await apiRequest<{ dns_resolved: boolean }>(`/api/v1/domains/${encodeURIComponent(pub)}/verify`, {
-    method: 'POST',
-    body: '{}'
-  })
-  msg.value = res.dns_resolved ? 'DNS đã phân giải thành công!' : 'DNS chưa trỏ về hệ thống.'
-  await load()
+  err.value = null
+  msg.value = null
+  try {
+    const res = await apiRequest<{ txt_matched: boolean; connection_status: string }>(`/api/v1/domains/${encodeURIComponent(pub)}/verify`, {
+      method: 'POST',
+      body: '{}'
+    })
+    if (res.txt_matched) {
+      msg.value = res.connection_status === 'ACTIVE'
+        ? 'Đã xác minh quyền sở hữu tên miền.'
+        : 'Đã xác minh quyền sở hữu tên miền. Kết nối HTTPS đang chờ kích hoạt.'
+    } else {
+      err.value = 'Chưa tìm thấy bản ghi TXT khớp với giá trị xác minh.'
+    }
+    await load()
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Không thể kiểm tra DNS.'
+  }
 }
 
 async function deleteDomain(pub: string) {
@@ -73,6 +85,12 @@ async function deleteDomain(pub: string) {
             <div>
               <h2 class="font-bold text-slate-900">{{ d.hostname }}</h2>
               <p class="mt-1 text-xs text-slate-500">Xác minh: {{ d.verification_status }} · Kết nối: {{ d.connection_status }} · CNAME → {{ d.cname_target }}</p>
+              <dl v-if="d.ownership_verification_name && d.ownership_verification_value" class="mt-2 space-y-1 break-all text-xs text-slate-700">
+                <dt class="font-semibold">Tên bản ghi TXT</dt>
+                <dd class="font-mono">{{ d.ownership_verification_name }}</dd>
+                <dt class="font-semibold">Giá trị TXT</dt>
+                <dd class="font-mono">{{ d.ownership_verification_value }}</dd>
+              </dl>
             </div>
             <div class="flex gap-2">
               <button type="button" class="rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700" @click="verifyDomain(d.public_id)">Kiểm tra DNS</button>

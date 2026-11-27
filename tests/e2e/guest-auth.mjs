@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 const origin = new URL(process.env.EC_E2E_ORIGIN ?? 'http://127.0.0.1:5173').origin
@@ -61,12 +62,47 @@ try {
   await signedOutPage.waitForSelector('#identifier')
   await signedOutPage.type('#identifier', username)
   await signedOutPage.type('#password', replacementPassword)
+  await signedOutPage.locator('form input[type=checkbox]').click()
+  const remembered = signedOutPage.waitForResponse(response => response.url() === `${origin}/api/v1/auth/login`)
   await signedOutPage.click('button[type=submit]')
+  assert.match((await remembered).headers()['set-cookie'], /Max-Age=2592000/i)
   await signedOutPage.waitForFunction(() => location.pathname === '/student/dashboard')
+  await signedOutPage.goto(origin)
+  const accountToggle = 'button[aria-controls="home-account-panel"]'
+  const evidence = resolve('target/migration-qa/home-account')
+  await mkdir(evidence, { recursive: true })
+  await signedOutPage.waitForSelector(accountToggle, { visible: true, timeout: 5000 })
+  for (const [width, height] of [[360, 800], [1440, 900]]) {
+    await signedOutPage.setViewport({ width, height })
+    await signedOutPage.click(accountToggle)
+    await signedOutPage.waitForSelector('#home-account-panel a[href="/student/account"]', { visible: true })
+    assert.equal(await signedOutPage.$eval('#home-account-panel a[href="/app"]', link => link.textContent.trim()), 'Không gian làm việc')
+    assert.ok(await signedOutPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await signedOutPage.screenshot({ path: resolve(evidence, `student-${width}x${height}.png`) })
+    await signedOutPage.keyboard.press('Escape')
+    await signedOutPage.waitForSelector('#home-account-panel', { hidden: true })
+    assert.ok(await signedOutPage.$eval(accountToggle, button => document.activeElement === button))
+  }
+  await signedOutPage.click(accountToggle)
+  await signedOutPage.click('#home-account-panel a[href="/app"]')
+  await signedOutPage.waitForFunction(() => location.pathname === '/student/dashboard')
+  await signedOutPage.goto(origin)
+  await signedOutPage.waitForSelector(accountToggle, { visible: true })
+  await signedOutPage.click(accountToggle)
+  await signedOutPage.locator('#home-account-panel button').click()
+  await signedOutPage.waitForFunction(() => location.pathname === '/login')
+  await signedOutPage.goto(origin)
+  await signedOutPage.waitForSelector('header a[href="/login"]', { visible: true })
+  assert.equal(await signedOutPage.$(accountToggle), null)
+  await signedOutPage.goto(origin + '/app')
+  await signedOutPage.waitForFunction(() => location.pathname === '/login')
   const resetPage = await (await browser.createBrowserContext()).newPage()
   resetPage.on('pageerror', error => errors.push(error.message))
-  await resetPage.goto(`${origin}/reset-password/test-invalid-link`)
-  await resetPage.type('#reset-email', 'guest-qa@example.invalid')
+  const resetNavigation = await resetPage.goto(`${origin}/reset-password#token=test-invalid-link&email=guest-qa%40example.invalid`)
+  assert.equal(new URL(resetNavigation.url()).pathname, '/reset-password')
+  assert.equal(resetNavigation.headers()['referrer-policy'], 'no-referrer')
+  await resetPage.waitForSelector('#reset-email')
+  assert.equal(await resetPage.$eval('#reset-email', input => input.value), 'guest-qa@example.invalid')
   await resetPage.type('#reset-password', replacementPassword)
   await resetPage.type('#reset-confirmation', initialPassword)
   await resetPage.click('button[type=submit]')
@@ -84,7 +120,7 @@ try {
   assert.equal((await adminResponse).status(), 403)
   await resetPage.waitForFunction(() => document.querySelector('[role=alert]')?.textContent.includes('không có quyền'))
   assert.deepEqual(errors, [])
-  console.log('PASS registration, recovery code, reset validation and administrator access denial on local staging')
+  console.log('PASS registration, recovery, remembered login, responsive home account menu, logout and administrator access denial')
 } finally {
   await browser.close()
 }

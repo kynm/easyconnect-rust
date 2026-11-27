@@ -1,7 +1,7 @@
 use crate::config::AppConfig;
 use crate::database;
 use crate::integrations::{google_auth, google_drive};
-use crate::middleware::{auth_rate_limit, metrics_middleware, security_headers};
+use crate::middleware::{auth_rate_limit, gateway_auth, metrics_middleware, security_headers};
 use crate::modules::{
     administration, assignments, auth, billing, classrooms, examinations, notifications,
     public_pages, question_bank, resources, roadmaps, tenants,
@@ -110,6 +110,7 @@ pub fn build_router(state: AppState) -> Router {
 
     router
         .layer(middleware::from_fn(auth_rate_limit))
+        .layer(middleware::from_fn_with_state(state.clone(), gateway_auth))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             metrics_middleware,

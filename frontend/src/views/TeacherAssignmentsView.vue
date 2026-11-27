@@ -33,6 +33,7 @@ interface Submission {
   status: string
   score: string | null
   feedback: string | null
+  submitted_files: Array<{ public_id: string; filename: string; version: number }>
 }
 
 const assignments = ref<Assignment[]>([])
@@ -41,6 +42,8 @@ const form = ref({ title: '', topic: '', max_score: '10.00', description: '', su
 const error = ref<string | null>(null)
 const status = ref('')
 const showCreate = ref(false)
+const editing = ref<string | null>(null)
+const draft = ref({ title: '', description: '', max_score: '10.00' })
 const loading = ref(true)
 const saving = ref(false)
 const publishDialog = ref<HTMLDialogElement>()
@@ -110,6 +113,36 @@ async function createAssignment() {
     await load()
   } catch (e: unknown) {
     error.value = e instanceof Error ? e.message : 'Lỗi tạo bài tập.'
+  } finally {
+    saving.value = false
+  }
+}
+
+function startEdit(assignment: Assignment) {
+  editing.value = assignment.public_id
+  draft.value = {
+    title: assignment.title,
+    description: assignment.description ?? '',
+    max_score: assignment.max_score
+  }
+  error.value = null
+  status.value = ''
+}
+
+async function saveDraft() {
+  if (!editing.value || saving.value) return
+  saving.value = true
+  error.value = null
+  try {
+    const updated = await apiRequest<Assignment>(`/api/v1/assignments/${encodeURIComponent(editing.value)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ...draft.value, max_score: String(draft.value.max_score) })
+    })
+    assignments.value = assignments.value.map(assignment => assignment.public_id === updated.public_id ? updated : assignment)
+    editing.value = null
+    status.value = 'Đã cập nhật bài tập.'
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Không thể cập nhật bài tập.'
   } finally {
     saving.value = false
   }
@@ -211,6 +244,7 @@ async function saveGrade() {
     <div class="space-y-6">
       <header class="flex flex-wrap items-center justify-between gap-3">
         <h1 class="text-2xl font-extrabold text-slate-900">Danh mục Bài tập tự luận &amp; Dự án</h1>
+        <router-link to="/teacher/essay-assessments" class="inline-flex min-h-[44px] items-center rounded-xl border px-4 text-sm font-semibold text-blue-700">Kiểm tra tự luận</router-link>
         <button type="button" class="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white" :aria-expanded="showCreate" @click="showCreate = !showCreate">
           {{ showCreate ? 'Đóng biểu mẫu' : '+ Tạo bài tập mới' }}
         </button>
@@ -244,9 +278,28 @@ async function saveGrade() {
           </div>
           <div class="flex flex-wrap gap-2">
             <button type="button" class="min-h-[44px] rounded-lg bg-blue-50 px-3 text-sm font-semibold text-blue-700" @click="openPublish(a)">Giao cho Lớp →</button>
+            <button type="button" class="min-h-[44px] rounded-lg border px-3 text-sm" @click="startEdit(a)">Sửa bài tập</button>
             <button type="button" class="min-h-[44px] rounded-lg border px-3 text-sm" @click="showPublications(a.public_id)">Lớp đã giao và bài nộp</button>
             <button type="button" class="min-h-[44px] px-3 text-sm font-semibold text-red-600" @click="removeAssignment(a.public_id)">Xóa</button>
           </div>
+          <form v-if="editing === a.public_id" class="grid gap-3 border-t pt-3 sm:grid-cols-2" @submit.prevent="saveDraft">
+            <label class="grid gap-1 text-sm">
+              Tiêu đề bài tập
+              <input v-model="draft.title" type="text" required minlength="3" maxlength="200" class="min-h-[44px] rounded-lg border px-3" />
+            </label>
+            <label class="grid gap-1 text-sm">
+              Điểm tối đa
+              <input v-model="draft.max_score" type="number" required min="1" max="100" step="0.01" class="min-h-[44px] rounded-lg border px-3" />
+            </label>
+            <label class="grid gap-1 text-sm sm:col-span-2">
+              Hướng dẫn làm bài
+              <textarea v-model="draft.description" rows="3" maxlength="20000" class="rounded-lg border p-2" />
+            </label>
+            <div class="flex flex-wrap gap-2 sm:col-span-2">
+              <button type="button" :disabled="saving" class="min-h-[44px] rounded-lg border px-3" @click="editing = null">Hủy</button>
+              <button type="submit" :disabled="saving" class="min-h-[44px] rounded-lg bg-blue-600 px-3 font-semibold text-white">Lưu bài tập</button>
+            </div>
+          </form>
           <section v-if="activeAssignment === a.public_id" class="space-y-3 border-t pt-3">
             <p v-if="!publications.length" class="text-sm text-slate-600">Chưa có lớp được giao.</p>
             <div v-for="publication in publications" :key="publication.public_id" class="space-y-2 rounded-lg border p-3">
@@ -256,6 +309,11 @@ async function saveGrade() {
                 <div v-for="submission in submissions" :key="submission.public_id" class="space-y-2 border-t pt-3 text-sm">
                   <p class="font-semibold">{{ submission.student_name }} <span v-if="submission.score !== null">· {{ submission.score }} điểm</span></p>
                   <p class="whitespace-pre-wrap break-words">{{ submission.content }}</p>
+                  <ul v-if="submission.submitted_files.length" class="space-y-1">
+                    <li v-for="file in submission.submitted_files" :key="file.public_id">
+                      <a :href="`/api/v1/submission-files/${file.public_id}/download`" class="break-all text-blue-700 underline">{{ file.filename }}</a>
+                    </li>
+                  </ul>
                   <button type="button" class="min-h-[44px] text-blue-700" @click="startGrade(submission, a.max_score)">Chấm bài</button>
                   <form v-if="grading?.public_id === submission.public_id" class="space-y-2" @submit.prevent="saveGrade">
                     <label class="block">Điểm <input v-model="grade.score" required type="number" min="0" :max="a.max_score" step="0.01" class="min-h-[44px] rounded-lg border px-2" /></label>

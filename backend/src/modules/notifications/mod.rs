@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use utoipa::ToSchema;
 
+pub mod web_push;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/notifications", get(list_notifications))
@@ -120,9 +122,10 @@ pub async fn push_config(
     State(state): State<AppState>,
     _auth: AuthContext,
 ) -> AppResult<Json<ApiResponse<serde_json::Value>>> {
+    let public_key = web_push::configuration(&state.config).map(|(public_key, _, _)| public_key);
     Ok(Json(ApiResponse::ok(json!({
-        "enabled": state.config.web_push_public_key.is_some(),
-        "vapid_public_key": state.config.web_push_public_key
+        "enabled": public_key.is_some(),
+        "vapid_public_key": public_key
     }))))
 }
 
@@ -140,36 +143,65 @@ pub async fn push_subscribe(
     auth: AuthContext,
     Json(payload): Json<PushSubscribeRequest>,
 ) -> AppResult<Json<ApiResponse<serde_json::Value>>> {
-    if !payload.endpoint.starts_with("https://") {
-        return Err(AppError::Validation(
-            "Push endpoint phải sử dụng HTTPS.".to_string(),
+    if web_push::configuration(&state.config).is_none() {
+        return Err(AppError::ServiceUnavailable(
+            "Thông báo trình duyệt chưa được cấu hình.".into(),
         ));
     }
+    if !web_push::valid_endpoint(payload.endpoint.trim()) {
+        return Err(AppError::Validation(
+            "Dịch vụ thông báo của trình duyệt chưa được hỗ trợ.".to_string(),
+        ));
+    }
+    let public_key = web_push::canonical_key(&payload.public_key, 65)
+        .ok_or_else(|| AppError::Validation("Khóa thiết bị không hợp lệ.".into()))?;
+    let auth_token = web_push::canonical_key(&payload.auth_token, 16)
+        .ok_or_else(|| AppError::Validation("Mã thiết bị không hợp lệ.".into()))?;
     let endpoint_hash = hex::encode(Sha256::digest(payload.endpoint.trim().as_bytes()));
     let pub_id = new_public_id();
     let encoding = payload.content_encoding.as_deref().unwrap_or("aes128gcm");
+    if !matches!(encoding, "aes128gcm" | "aesgcm")
+        || payload
+            .device_type
+            .as_ref()
+            .is_some_and(|kind| kind.chars().count() > 30)
+    {
+        return Err(AppError::Validation(
+            "Định dạng thông báo không hợp lệ.".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
 
     sqlx::query(
         "INSERT INTO push_subscriptions
          (public_id, user_id, endpoint, endpoint_hash, public_key, auth_token, content_encoding, device_type, last_active_at, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW(), NOW())
          ON DUPLICATE KEY UPDATE
-           user_id = VALUES(user_id), public_key = VALUES(public_key), auth_token = VALUES(auth_token),
-           content_encoding = VALUES(content_encoding), last_active_at = NOW(), updated_at = NOW()",
+           public_key = VALUES(public_key), auth_token = VALUES(auth_token),
+           content_encoding = VALUES(content_encoding), device_type = VALUES(device_type),
+           last_active_at = NOW(), updated_at = NOW()",
     )
     .bind(&pub_id)
     .bind(auth.user_id)
     .bind(payload.endpoint.trim())
     .bind(&endpoint_hash)
-    .bind(payload.public_key.trim())
-    .bind(payload.auth_token.trim())
+    .bind(public_key)
+    .bind(auth_token)
     .bind(encoding)
     .bind(payload.device_type.as_deref())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    let public_id: String = sqlx::query_scalar(
+        "SELECT public_id FROM push_subscriptions WHERE user_id = ? AND endpoint_hash = ?",
+    )
+    .bind(auth.user_id)
+    .bind(&endpoint_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
     Ok(Json(ApiResponse::ok(
-        json!({ "subscribed": true, "public_id": pub_id }),
+        json!({ "subscribed": true, "public_id": public_id }),
     )))
 }
 
@@ -183,6 +215,11 @@ pub async fn push_unsubscribe(
     auth: AuthContext,
     Json(payload): Json<PushUnsubscribeRequest>,
 ) -> AppResult<Json<ApiResponse<serde_json::Value>>> {
+    if payload.endpoint.len() > 2048 || payload.endpoint.trim().is_empty() {
+        return Err(AppError::Validation(
+            "Địa chỉ thiết bị không hợp lệ.".into(),
+        ));
+    }
     let endpoint_hash = hex::encode(Sha256::digest(payload.endpoint.trim().as_bytes()));
     sqlx::query("DELETE FROM push_subscriptions WHERE endpoint_hash = ? AND user_id = ?")
         .bind(&endpoint_hash)

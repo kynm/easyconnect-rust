@@ -4,6 +4,7 @@ import { WORKSPACE_ICONS } from '../data/workspaceIcons'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { apiRequest, type NotificationItem } from '../services/api'
+import { disableWebPush, enableWebPush, getPushSettings } from '../services/webPush'
 
 const props = withDefaults(
   defineProps<{
@@ -21,6 +22,10 @@ const sidebarHovered = ref(false)
 const mobileMenuOpen = ref(false)
 const notifOpen = ref(false)
 const notifs = ref<NotificationItem[]>([])
+const pushAvailable = ref(false)
+const pushRegistered = ref(false)
+const pushBusy = ref(false)
+const pushError = ref('')
 
 const activeSection = computed<'teacher' | 'student' | 'admin'>(() => {
   if (props.section) return props.section
@@ -155,7 +160,31 @@ onUnmounted(() => window.removeEventListener('keydown', onSidebarShortcut))
 async function openNotifs() {
   notifOpen.value = !notifOpen.value
   if (notifOpen.value) {
-    notifs.value = await apiRequest<NotificationItem[]>('/api/v1/notifications').catch(() => [])
+    pushError.value = ''
+    const userId = auth.user?.public_id
+    const [notifications, push] = await Promise.all([
+      apiRequest<NotificationItem[]>('/api/v1/notifications').catch(() => []),
+      userId ? getPushSettings(userId).catch(() => null) : null,
+    ])
+    notifs.value = notifications
+    pushAvailable.value = push?.available ?? false
+    pushRegistered.value = push?.registered ?? false
+  }
+}
+
+async function togglePush() {
+  const userId = auth.user?.public_id
+  if (!userId || pushBusy.value) return
+  pushBusy.value = true
+  pushError.value = ''
+  try {
+    if (pushRegistered.value) await disableWebPush(userId)
+    else await enableWebPush(userId)
+    pushRegistered.value = !pushRegistered.value
+  } catch (error) {
+    pushError.value = error instanceof Error ? error.message : 'Không thể cập nhật thông báo trình duyệt.'
+  } finally {
+    pushBusy.value = false
   }
 }
 
@@ -174,6 +203,7 @@ async function onWorkspaceChange(e: Event) {
 }
 
 async function onLogout() {
+  if (auth.user?.public_id) await disableWebPush(auth.user.public_id).catch(() => {})
   await auth.logout()
   await router.push('/login')
 }
@@ -277,6 +307,11 @@ async function onLogout() {
                   Đọc tất cả
                 </button>
               </div>
+              <button v-if="pushAvailable || pushRegistered" type="button" :disabled="pushBusy"
+                class="mb-2 min-h-[44px] rounded-lg border px-3 text-xs font-semibold disabled:opacity-50" @click="togglePush">
+                {{ pushRegistered ? 'Tắt thông báo trên thiết bị này' : 'Bật thông báo trên thiết bị này' }}
+              </button>
+              <p v-if="pushError" role="alert" class="mb-2 text-xs text-red-700">{{ pushError }}</p>
               <div v-if="notifs.length === 0" class="py-4 text-center text-xs text-slate-500">
                 Chưa có thông báo mới.
               </div>

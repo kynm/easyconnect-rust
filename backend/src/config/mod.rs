@@ -1,7 +1,9 @@
+use crate::integrations::email::SmtpMail;
+use crate::modules::billing::vietqr::BankTransfer;
 use anyhow::{Context, Result};
 use std::collections::HashSet;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppConfig {
     pub app_name: String,
     pub app_env: String,
@@ -24,10 +26,19 @@ pub struct AppConfig {
     pub google_redirect_uri: Option<String>,
     pub google_drive_enabled: bool,
     pub google_drive_required_local: bool,
+    pub google_drive_teacher_client_id: Option<String>,
+    pub google_drive_teacher_client_secret: Option<String>,
+    pub google_drive_teacher_redirect_uri: Option<String>,
     pub frontend_dist_dir: String,
     pub storage_dir: String,
     pub web_push_public_key: Option<String>,
     pub web_push_private_key: Option<String>,
+    pub web_push_enabled: bool,
+    pub web_push_subject: Option<String>,
+    pub smtp_mail: Option<SmtpMail>,
+    pub upload_clamav_addr: Option<String>,
+    pub vietqr: Option<BankTransfer>,
+    pub gateway_shared_secret: Option<String>,
 }
 
 impl AppConfig {
@@ -71,7 +82,7 @@ impl AppConfig {
 
         let system_domains_raw = env_or(
             "SYSTEM_DOMAINS",
-            "connect.easycheck.io.vn,rust.connect.easycheck.io.vn,localhost,127.0.0.1",
+            "connect.easycheck.io.vn,connectrust.easycheck.io.vn,rust.connect.easycheck.io.vn,localhost,127.0.0.1",
         );
         let system_domains = system_domains_raw
             .split(',')
@@ -104,16 +115,51 @@ impl AppConfig {
                 "GOOGLE_DRIVE_REQUIRED_LOCAL",
                 "false",
             )),
+            google_drive_teacher_client_id: env_opt("GOOGLE_DRIVE_TEACHER_CLIENT_ID"),
+            google_drive_teacher_client_secret: env_opt("GOOGLE_DRIVE_TEACHER_CLIENT_SECRET"),
+            google_drive_teacher_redirect_uri: env_opt("GOOGLE_DRIVE_TEACHER_REDIRECT_URI"),
             frontend_dist_dir: env_or("FRONTEND_DIST_DIR", "frontend/dist"),
             storage_dir: env_or("STORAGE_DIR", "storage/app"),
             web_push_public_key: env_opt("VAPID_PUBLIC_KEY"),
             web_push_private_key: env_opt("VAPID_PRIVATE_KEY"),
+            web_push_enabled: parse_bool(&env_or("WEBPUSH_ENABLED", "false")),
+            web_push_subject: env_opt("VAPID_SUBJECT"),
+            smtp_mail: env_opt("SMTP_URL")
+                .map(|url| {
+                    let sender = env_opt("SMTP_FROM")
+                        .context("SMTP_FROM là bắt buộc khi cấu hình SMTP_URL")?;
+                    SmtpMail::new(&url, &sender)
+                })
+                .transpose()?,
+            upload_clamav_addr: env_opt("UPLOAD_CLAMAV_ADDR"),
+            vietqr: match (
+                env_opt("VIETQR_BANK_ID"),
+                env_opt("VIETQR_ACCOUNT_NO"),
+                env_opt("VIETQR_ACCOUNT_NAME"),
+            ) {
+                (None, None, None) => None,
+                (Some(bank), Some(number), Some(holder)) => {
+                    let bank_name = env_opt("VIETQR_BANK_NAME").unwrap_or_else(|| bank.clone());
+                    Some(BankTransfer::new(
+                        bank,
+                        bank_name,
+                        number,
+                        holder,
+                        env_or("VIETQR_TEMPLATE", "compact2"),
+                    )?)
+                }
+                _ => anyhow::bail!(
+                    "VietQR yêu cầu đồng thời VIETQR_BANK_ID, VIETQR_ACCOUNT_NO và VIETQR_ACCOUNT_NAME"
+                ),
+            },
+            gateway_shared_secret: env_opt("GATEWAY_SHARED_SECRET"),
         })
     }
 
     pub fn for_testing(database_url: String) -> Self {
         let system_domains = [
             "connect.easycheck.io.vn",
+            "connectrust.easycheck.io.vn",
             "rust.connect.easycheck.io.vn",
             "localhost",
             "127.0.0.1",
@@ -145,10 +191,19 @@ impl AppConfig {
             google_redirect_uri: None,
             google_drive_enabled: false,
             google_drive_required_local: false,
+            google_drive_teacher_client_id: None,
+            google_drive_teacher_client_secret: None,
+            google_drive_teacher_redirect_uri: None,
             frontend_dist_dir: "frontend/dist".to_string(),
             storage_dir: "storage/app".to_string(),
             web_push_public_key: None,
             web_push_private_key: None,
+            web_push_enabled: false,
+            web_push_subject: None,
+            smtp_mail: None,
+            upload_clamav_addr: None,
+            vietqr: None,
+            gateway_shared_secret: None,
         }
     }
 

@@ -2,12 +2,14 @@
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use easyconnect_server::app::{AppState, build_router};
 use easyconnect_server::config::AppConfig;
 use easyconnect_server::database;
 use easyconnect_server::shared::AppMetrics;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -35,6 +37,26 @@ async fn read_json(resp: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
+async fn csrf_header(app: &axum::Router, cookie: &str) -> String {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/session")
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    response
+        .headers()
+        .get("x-csrf-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 async fn assignment_request(
     app: &axum::Router,
     method: Method,
@@ -50,6 +72,7 @@ async fn assignment_request(
                 .method(method)
                 .uri(path)
                 .header(header::COOKIE, cookie)
+                .header("x-csrf-token", csrf_header(app, cookie).await)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))
                 .unwrap(),
@@ -63,6 +86,64 @@ async fn assignment_request(
     };
     assert_eq!(response.status(), expected, "{diagnostic}");
     read_json(response).await["data"].clone()
+}
+
+async fn submit_test_file(
+    app: &axum::Router,
+    publication: &str,
+    cookie: &str,
+    request_key: &str,
+) -> axum::response::Response {
+    let boundary = "easyconnect-qa-file";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"request_key\"\r\n\r\n{request_key}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"bai-lam.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\nBai kiem tra\n%%EOF\r\n--{boundary}--\r\n"
+    );
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!(
+                    "/api/v1/assignments/{publication}/submissions/upload"
+                ))
+                .header(header::COOKIE, cookie)
+                .header("x-csrf-token", csrf_header(app, cookie).await)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn essay_file_request(
+    app: &axum::Router,
+    path: &str,
+    cookie: &str,
+    settings: Value,
+) -> axum::response::Response {
+    let boundary = "essay-qa";
+    let data = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"data\"\r\n\r\n{settings}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"de-bai.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\nDe bai kiem tra\n%%EOF\r\n--{boundary}--\r\n"
+    );
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::COOKIE, cookie)
+                .header("x-csrf-token", csrf_header(app, cookie).await)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(data))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -166,7 +247,7 @@ async fn health_metrics_and_easycheck_removed() {
 
 #[tokio::test]
 async fn auth_classroom_idor_and_logout_lifecycle() {
-    let Some(app) = setup_app().await else {
+    let Some((app, db)) = setup_app_with_db().await else {
         eprintln!("SKIPPING MySQL integration test (staging DB unavailable)");
         return;
     };
@@ -226,6 +307,7 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
                 .uri("/api/v1/classes")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::from(
                     json!({
                         "name": "Toán 10A Rust",
@@ -288,6 +370,7 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
                 .uri("/api/v1/classes/join")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &student_cookie)
+                .header("x-csrf-token", csrf_header(&app, &student_cookie).await)
                 .body(Body::from(json!({ "class_code": class_code }).to_string()))
                 .unwrap(),
         )
@@ -327,6 +410,7 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
             Request::builder()
                 .uri(format!("/api/v1/classes/{class_pub}/members"))
                 .header(header::COOKIE, &student_cookie)
+                .header("x-csrf-token", csrf_header(&app, &student_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -341,6 +425,7 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
             Request::builder()
                 .uri(format!("/api/v1/classes/{class_pub}/members"))
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -368,6 +453,27 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
     )
     .await;
     let assignment_id = homework["public_id"].as_str().unwrap();
+    let draft_path = format!("/api/v1/assignments/{assignment_id}");
+    let edited =
+        json!({"title":"Bài tập đã sửa", "description":"Mô tả đã sửa", "max_score":"10.00"});
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &draft_path,
+        &student_cookie,
+        edited.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &draft_path,
+        &teacher_cookie,
+        edited.clone(),
+        StatusCode::OK,
+    )
+    .await;
     let publish_path = format!("/api/v1/assignments/{assignment_id}/publications");
     let publication_settings = json!({
         "class_public_id": class_pub, "assignment_scope": "selected",
@@ -392,6 +498,15 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
     )
     .await;
     let publication_id = publication["public_id"].as_str().unwrap();
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &draft_path,
+        &teacher_cookie,
+        edited,
+        StatusCode::CONFLICT,
+    )
+    .await;
     let repeated = assignment_request(
         &app,
         Method::POST,
@@ -416,7 +531,7 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["public_id"] == publication_id)
+            .any(|row| row["public_id"] == publication_id && row["title"] == "Bài tập đã sửa")
     );
     let submit_path = format!("/api/v1/submissions/{publication_id}");
     let submitted = assignment_request(
@@ -485,6 +600,305 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
             .unwrap()["score"],
         "8.50"
     );
+
+    let file_homework = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/assignments",
+        &teacher_cookie,
+        json!({"title":"Bài tập nộp PDF", "submission_type":"FILE_UPLOAD"}),
+        StatusCode::OK,
+    )
+    .await;
+    let file_assignment = file_homework["public_id"].as_str().unwrap();
+    let file_delivery = assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/assignments/{file_assignment}/publications"),
+        &teacher_cookie,
+        json!({"class_public_id":class_pub,"allow_late":false,"allow_resubmit":true}),
+        StatusCode::OK,
+    )
+    .await;
+    let file_publication = file_delivery["public_id"].as_str().unwrap();
+    let request_key = uuid::Uuid::new_v4().to_string();
+    let uploaded = submit_test_file(&app, file_publication, &student_cookie, &request_key).await;
+    assert_eq!(uploaded.status(), StatusCode::OK);
+    let submitted_file = read_json(uploaded).await;
+    let file_id = submitted_file["data"]["files"][0]["public_id"]
+        .as_str()
+        .unwrap();
+    let repeated = submit_test_file(&app, file_publication, &student_cookie, &request_key).await;
+    assert_eq!(repeated.status(), StatusCode::OK);
+    assert_eq!(
+        read_json(repeated).await["data"]["files"][0]["public_id"],
+        file_id
+    );
+    let download = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/submission-files/{file_id}/download"))
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(download.status(), StatusCode::OK);
+    assert!(
+        download.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+    sqlx::query(
+        "UPDATE assignment_publications SET due_at = NOW() - INTERVAL 1 MINUTE WHERE public_id = ?",
+    )
+    .bind(file_publication)
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        submit_test_file(
+            &app,
+            file_publication,
+            &student_cookie,
+            &uuid::Uuid::new_v4().to_string()
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let now = chrono::Utc::now();
+    let essay = essay_file_request(
+        &app,
+        "/api/v1/essay-assessments",
+        &teacher_cookie,
+        json!({
+            "class_public_id":class_pub, "title":"Kiểm tra tự luận",
+            "max_score":"10.00","open_at": now - chrono::Duration::minutes(1),
+            "due_at":now + chrono::Duration::minutes(30),"allow_late":false,"allow_resubmit":true
+        }),
+    )
+    .await;
+    assert_eq!(essay.status(), StatusCode::OK);
+    let essay_body = read_json(essay).await;
+    let essay_pub = essay_body["data"]["public_id"].as_str().unwrap();
+    let essay_key = uuid::Uuid::new_v4().to_string();
+    assert_eq!(
+        submit_test_file(&app, essay_pub, &student_cookie, &essay_key)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let transition = format!("/api/v1/essay-assessments/{essay_pub}/status");
+    assignment_request(
+        &app,
+        Method::POST,
+        &transition,
+        &teacher_cookie,
+        json!({"status":"PUBLISHED"}),
+        StatusCode::OK,
+    )
+    .await;
+    let uploaded = submit_test_file(&app, essay_pub, &student_cookie, &essay_key).await;
+    assert_eq!(uploaded.status(), StatusCode::OK);
+    let student_essay = read_json(uploaded).await;
+    let essay_sub = student_essay["data"]["public_id"].as_str().unwrap();
+    let save_grade = format!("/api/v1/essay-submissions/{essay_sub}/draft-grade");
+    let draft = essay_file_request(
+        &app,
+        &save_grade,
+        &teacher_cookie,
+        json!({"score":"7.50","feedback":"Nhận xét thử","expected_version":1}),
+    )
+    .await;
+    assert_eq!(draft.status(), StatusCode::OK);
+    let list = assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/learning/assignments",
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let initial = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["public_id"] == essay_pub)
+        .unwrap();
+    assert!(initial["score"].is_null());
+    assert!(initial["feedback_files"].as_array().unwrap().is_empty());
+    let publish = format!("/api/v1/essay-submissions/{essay_sub}/publish-grade");
+    assignment_request(
+        &app,
+        Method::POST,
+        &publish,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let list = assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/learning/assignments",
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let released = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["public_id"] == essay_pub)
+        .unwrap();
+    assert_eq!(released["score"], "7.50");
+    assert_eq!(released["feedback_files"][0]["name"], "de-bai.pdf");
+    assignment_request(
+        &app,
+        Method::POST,
+        &transition,
+        &teacher_cookie,
+        json!({"status":"CLOSED"}),
+        StatusCode::OK,
+    )
+    .await;
+
+    let package: String = sqlx::query_scalar(
+        "SELECT code FROM easyconnect_packages WHERE is_active = 1 AND price_year > 0 ORDER BY price_year LIMIT 1",
+    )
+    .fetch_one(&db).await.unwrap();
+    let configure_order = json!({"package_code":package});
+    let order = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/orders",
+        &teacher_cookie,
+        configure_order.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    let duplicate = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/orders",
+        &teacher_cookie,
+        configure_order.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(order["public_id"], duplicate["public_id"]);
+    let order_id = order["public_id"].as_str().unwrap();
+    let order_path = format!("/api/v1/orders/{order_id}");
+    assignment_request(
+        &app,
+        Method::GET,
+        &order_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let order_detail = assignment_request(
+        &app,
+        Method::GET,
+        &order_path,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(order_detail["order"]["order_type"], "NEW");
+    let approve = format!("/api/v1/admin/orders/{order_id}/approve");
+    for (role, status) in [
+        ("VIEWER", StatusCode::FORBIDDEN),
+        ("FINANCE_ADMIN", StatusCode::OK),
+    ] {
+        sqlx::query("UPDATE users SET default_role = ? WHERE username = ?")
+            .bind(role)
+            .bind(&student_user)
+            .execute(&db)
+            .await
+            .unwrap();
+        assignment_request(
+            &app,
+            Method::POST,
+            &approve,
+            &student_cookie,
+            Value::Null,
+            status,
+        )
+        .await;
+        assignment_request(
+            &app,
+            Method::POST,
+            "/api/v1/admin/notifications",
+            &student_cookie,
+            json!({"title":"Fixture","body":"Role check"}),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        assignment_request(
+            &app,
+            Method::POST,
+            "/api/v1/admin/administrators",
+            &student_cookie,
+            json!({"user_public_id":easyconnect_server::shared::new_public_id(),"role":"ADMIN"}),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    sqlx::query("UPDATE users SET default_role = 'STUDENT' WHERE username = ?")
+        .bind(&student_user)
+        .execute(&db)
+        .await
+        .unwrap();
+    let receipt = assignment_request(
+        &app,
+        Method::GET,
+        &order_path,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(receipt["receipt"]["receipt_number"].is_string());
+    assert!(receipt["payment"].is_null());
+    let renewal = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/orders",
+        &teacher_cookie,
+        configure_order,
+        StatusCode::OK,
+    )
+    .await;
+    let renewal_id = renewal["public_id"].as_str().unwrap();
+    let renewal_detail = assignment_request(
+        &app,
+        Method::GET,
+        &format!("/api/v1/orders/{renewal_id}"),
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(renewal_detail["order"]["order_type"], "RENEW");
+    assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/orders/{renewal_id}/cancel"),
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
 
     // A link awaiting approval uses a separate request row and appears just once.
     let invited_class = assignment_request(
@@ -561,6 +975,7 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
                 .method(Method::POST)
                 .uri("/api/v1/auth/logout")
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -574,12 +989,61 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
             Request::builder()
                 .uri("/api/v1/me")
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // A valid reset link is short-lived, single-use and revokes prior sessions.
+    let email = format!("{student_user}@example.test");
+    sqlx::query("UPDATE users SET email = ?, email_verified_at = NOW() WHERE username = ?")
+        .bind(&email)
+        .bind(&student_user)
+        .execute(&db)
+        .await
+        .unwrap();
+    let raw_token = uuid::Uuid::new_v4().simple().to_string();
+    let stored_token = hex::encode(Sha256::digest(raw_token.as_bytes()));
+    sqlx::query(
+        "INSERT INTO password_reset_tokens (email, token, created_at) VALUES (?, ?, NOW())",
+    )
+    .bind(&email)
+    .bind(stored_token)
+    .execute(&db)
+    .await
+    .unwrap();
+    let reset = json!({"email": email, "token": raw_token, "new_password":"PasswordReplaced!2026"});
+    let reset_path = "/api/v1/auth/reset-password";
+    assignment_request(
+        &app,
+        Method::POST,
+        reset_path,
+        "",
+        reset.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/me",
+        &student_cookie,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        reset_path,
+        "",
+        reset,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -653,6 +1117,49 @@ async fn login_rate_limit_and_open_join_policy_regression() {
         .unwrap()
         .to_string();
 
+    let remembered = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "192.0.2.40")
+                .body(Body::from(
+                    json!({
+                        "identifier": teacher_user,
+                        "password": "StrongPassword@2026",
+                        "remember": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(remembered.status(), StatusCode::OK);
+    let set_cookie = remembered.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(set_cookie.contains("Max-Age=2592000"));
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(!set_cookie.contains("Domain="));
+
+    for csrf in ["", "not-the-session-token"] {
+        let refused = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/auth/logout")
+                    .header(header::COOKIE, &teacher_cookie)
+                    .header("x-csrf-token", csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    }
+
     let res = app
         .clone()
         .oneshot(
@@ -661,6 +1168,7 @@ async fn login_rate_limit_and_open_join_policy_regression() {
                 .uri("/api/v1/classes")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::from(
                     json!({
                         "name": "Lớp OPEN Legacy",
@@ -716,6 +1224,7 @@ async fn login_rate_limit_and_open_join_policy_regression() {
                 .uri("/api/v1/classes/join")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &student_cookie)
+                .header("x-csrf-token", csrf_header(&app, &student_cookie).await)
                 .body(Body::from(json!({ "class_code": class_code }).to_string()))
                 .unwrap(),
         )
@@ -798,6 +1307,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .uri("/api/v1/classes")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::from(
                     json!({ "name": "Lớp Khảo Thí Rust", "join_policy": "AUTO_APPROVE" })
                         .to_string(),
@@ -851,12 +1361,158 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .uri("/api/v1/classes/join")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &student_cookie)
+                .header("x-csrf-token", csrf_header(&app, &student_cookie).await)
                 .body(Body::from(json!({ "class_code": class_code }).to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+
+    let roadmap = format!("/api/v1/classes/{class_pub}/roadmap");
+    let phase = assignment_request(
+        &app,
+        Method::POST,
+        &roadmap,
+        &teacher_cookie,
+        json!({"title":"Ôn tập đại số"}),
+        StatusCode::OK,
+    )
+    .await;
+    let phase_id = phase["public_id"].as_str().unwrap();
+    let create_item = format!("{roadmap}/phases/{phase_id}/sub-items");
+    let item = assignment_request(
+        &app,
+        Method::POST,
+        &create_item,
+        &teacher_cookie,
+        json!({"title":"Giải bài mẫu", "student_public_ids":null}),
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &create_item,
+        &teacher_cookie,
+        json!({"title":"Mục chưa giao", "student_public_ids":[]}),
+        StatusCode::OK,
+    )
+    .await;
+    let item_id = item["public_id"].as_str().unwrap();
+    let items = format!("{roadmap}/sub-items");
+    let student_items = assignment_request(
+        &app,
+        Method::GET,
+        &items,
+        &student_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(student_items.as_array().unwrap().len(), 1);
+    assert_eq!(student_items[0]["public_id"], item_id);
+    let roster = format!("{items}/{item_id}/students");
+    assignment_request(
+        &app,
+        Method::GET,
+        &roster,
+        &student_cookie,
+        json!(null),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let roster = assignment_request(
+        &app,
+        Method::GET,
+        &roster,
+        &teacher_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    let assigned_student = roster[0]["public_id"].as_str().unwrap();
+    let evaluation_url = format!("{items}/{item_id}/evaluate");
+    let mut evaluation = json!({"student_public_id":assigned_student,"status":"ACHIEVED","feedback":"Đã hoàn thành bài mẫu.","is_published":false});
+    assignment_request(
+        &app,
+        Method::POST,
+        &evaluation_url,
+        &teacher_cookie,
+        evaluation.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    let student_items = assignment_request(
+        &app,
+        Method::GET,
+        &items,
+        &student_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(student_items[0]["my_feedback"].is_null());
+    evaluation["is_published"] = json!(true);
+    assignment_request(
+        &app,
+        Method::POST,
+        &evaluation_url,
+        &teacher_cookie,
+        evaluation,
+        StatusCode::OK,
+    )
+    .await;
+    let student_items = assignment_request(
+        &app,
+        Method::GET,
+        &items,
+        &student_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(student_items[0]["my_feedback"], "Đã hoàn thành bài mẫu.");
+    let progress = assignment_request(
+        &app,
+        Method::GET,
+        &format!("{roadmap}/my-progress"),
+        &student_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(progress["progress_percent"], 100);
+
+    let group = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/question-groups",
+        &teacher_cookie,
+        json!({"title":"Điền từ theo đoạn","group_type":"CLOZE","content":"Loài chim có [[1]]."}),
+        StatusCode::OK,
+    )
+    .await;
+    let cloze_question = json!({"question_type":"FILL_BLANK","content":"Chỗ trống thứ nhất",
+        "group_public_id":group["public_id"],"blank_number":1,"options":[{"content":"cánh","is_correct":true}]});
+    assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/questions",
+        &teacher_cookie,
+        cloze_question.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/questions",
+        &teacher_cookie,
+        cloze_question,
+        StatusCode::CONFLICT,
+    )
+    .await;
 
     // 3. Teacher creates question + quiz + assigns to class
     let res = app
@@ -867,6 +1523,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .uri("/api/v1/questions")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::from(
                     json!({
                         "question_type": "SINGLE_CHOICE",
@@ -888,6 +1545,24 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
         .as_str()
         .unwrap()
         .to_string();
+    let group_pub = easyconnect_server::shared::new_public_id();
+    let group_id = sqlx::query(
+        "INSERT INTO question_groups (public_id, owner_teacher_id, title, type, content, created_at, updated_at)
+         SELECT ?, owner_teacher_id, 'Đoạn đọc', 'SHARED_CONTENT', 'Nội dung dùng chung', NOW(), NOW()
+         FROM questions WHERE public_id = ?",
+    )
+    .bind(&group_pub)
+    .bind(&q_pub)
+    .execute(&db)
+    .await
+    .unwrap()
+    .last_insert_id();
+    sqlx::query("UPDATE questions SET question_group_id = ?, group_order = 1 WHERE public_id = ?")
+        .bind(group_id)
+        .bind(&q_pub)
+        .execute(&db)
+        .await
+        .unwrap();
 
     let res = app
         .clone()
@@ -897,6 +1572,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .uri("/api/v1/quizzes")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::from(
                     json!({
                         "title": "Kiểm tra Toán 15 phút",
@@ -915,32 +1591,60 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
         .unwrap()
         .to_string();
 
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/v1/quiz-assignments")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::COOKIE, &teacher_cookie)
-                .body(Body::from(
-                    json!({
-                        "quiz_public_id": quiz_pub,
-                        "class_public_id": class_pub,
-                        "duration_minutes": 15,
-                        "attempt_limit": 1
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let assign_pub = read_json(res).await["data"]["assignment_public_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let open_at = chrono::Utc::now() + chrono::Duration::minutes(4);
+    let close_at = open_at + chrono::Duration::minutes(2);
+    let settings = json!({
+        "quiz_public_id": quiz_pub,
+        "class_public_id": class_pub,
+        "duration_minutes": 15,
+        "attempt_limit": 1,
+        "open_at": open_at,
+        "close_at": close_at,
+        "shuffle_questions": true,
+        "shuffle_options": true,
+        "show_score_policy": "IMMEDIATELY",
+        "show_answer_policy": "IMMEDIATELY"
+    });
+    let mut invalid_settings = settings.clone();
+    invalid_settings["close_at"] = json!(open_at);
+    assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/quiz-assignments",
+        &teacher_cookie,
+        invalid_settings,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let result = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/quiz-assignments",
+        &teacher_cookie,
+        settings,
+        StatusCode::OK,
+    )
+    .await;
+    let assign_pub = result["assignment_public_id"].as_str().unwrap().to_string();
+    let policies: (String, String) = sqlx::query_as(
+        "SELECT show_score_policy, show_answer_policy FROM quiz_assignments WHERE public_id = ?",
+    )
+    .bind(&assign_pub)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(policies, ("IMMEDIATELY".into(), "IMMEDIATELY".into()));
+    assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/attempts/start/{assign_pub}"),
+        &student_cookie,
+        Value::Null,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    sqlx::query("UPDATE quiz_assignments SET open_at = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE public_id = ?")
+        .bind(&assign_pub).execute(&db).await.unwrap();
 
     // The class listing must surface both new and migrated quiz assignments.
     for (stored_status, visible) in [("PUBLISHED", true), ("CLOSED", false), ("ACTIVE", true)] {
@@ -958,6 +1662,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                         "/api/v1/quiz-assignments?class_public_id={class_pub}"
                     ))
                     .header(header::COOKIE, &student_cookie)
+                    .header("x-csrf-token", csrf_header(&app, &student_cookie).await)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -981,6 +1686,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .method(Method::DELETE)
                 .uri(format!("/api/v1/quizzes/{quiz_pub}"))
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -996,6 +1702,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .method(Method::POST)
                 .uri(format!("/api/v1/attempts/start/{assign_pub}"))
                 .header(header::COOKIE, &student_cookie)
+                .header("x-csrf-token", csrf_header(&app, &student_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1003,6 +1710,23 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let start_body = read_json(res).await;
+    let group = &start_body["data"]["questions"][0]["group"];
+    assert_eq!(group["content"], "Nội dung dùng chung");
+    assert!(easyconnect_server::shared::is_valid_public_id(
+        group["public_id"].as_str().unwrap()
+    ));
+    assert_ne!(group["public_id"], group_pub);
+    sqlx::query("UPDATE question_groups SET content = 'Nội dung mới' WHERE id = ?")
+        .bind(group_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let expiry = chrono::NaiveDateTime::parse_from_str(
+        start_body["data"]["expires_at"].as_str().unwrap(),
+        "%Y-%m-%d %H:%M:%S",
+    )
+    .unwrap();
+    assert_eq!(expiry.and_utc().timestamp(), close_at.timestamp());
     let attempt_pub = start_body["data"]["attempt_public_id"]
         .as_str()
         .unwrap()
@@ -1043,6 +1767,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .uri(format!("/api/v1/attempts/{attempt_pub}/answers"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &student_cookie)
+                .header("x-csrf-token", csrf_header(&app, &student_cookie).await)
                 .body(Body::from(
                     json!({ "display_order": 1, "student_answer": correct_opt_id }).to_string(),
                 ))
@@ -1065,6 +1790,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     assert_eq!(resumed["expires_at"], start_body["data"]["expires_at"]);
     assert_eq!(resumed["questions"][0]["student_answer"], correct_opt_id);
     assert_eq!(resumed["questions"][0]["options"], json!(opts));
+    assert_eq!(resumed["questions"][0]["group"], *group);
 
     let res = app
         .clone()
@@ -1073,6 +1799,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .method(Method::POST)
                 .uri(format!("/api/v1/attempts/{attempt_pub}/submit"))
                 .header(header::COOKIE, &student_cookie)
+                .header("x-csrf-token", csrf_header(&app, &student_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1091,6 +1818,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .method(Method::POST)
                 .uri(format!("/api/v1/attempts/{attempt_pub}/submit"))
                 .header(header::COOKIE, &student_cookie)
+                .header("x-csrf-token", csrf_header(&app, &student_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1111,6 +1839,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     .await;
     assert_eq!(result["final_score"], "5.00");
     assert_eq!(result["questions"][0]["awarded_score"], "5.00");
+    assert_eq!(result["questions"][0]["group"], *group);
 
     sqlx::query(
         "UPDATE quiz_assignments SET show_score_policy = 'AFTER_CLOSE',
@@ -1219,6 +1948,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                 .uri(format!("/api/v1/attempts/{attempt_pub}/adjust-score"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::from(
                     json!({ "adjusted_score": "4.50", "reason": "Cộng trừ lỗi trình bày" })
                         .to_string(),
@@ -1251,6 +1981,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     .await;
     assert_eq!(analytics["submitted_attempts"], 1);
     assert_eq!(analytics["question_breakdown"][0]["correct_count"], 1);
+    assert_eq!(analytics["recent_attempts"][0]["public_id"], attempt_pub);
 
     // 7. Teacher reads paginated gradebook (25/page)
     let res = app
@@ -1261,6 +1992,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
                     "/api/v1/classes/{class_pub}/gradebook?page=1&per_page=25"
                 ))
                 .header(header::COOKIE, &teacher_cookie)
+                .header("x-csrf-token", csrf_header(&app, &teacher_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1270,6 +2002,145 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     let gb = read_json(res).await;
     assert_eq!(gb["meta"]["total"], 1);
     assert_eq!(gb["data"][0]["completed_quizzes"], 1);
+
+    let fill = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/questions",
+        &teacher_cookie,
+        json!({"question_type":"FILL_BLANK","content":"Nhập tên thủ đô","default_score":"2.00",
+            "options":[{"content":"Hà Nội","is_correct":true}]}),
+        StatusCode::OK,
+    )
+    .await;
+    let essay = assignment_request(
+        &app, Method::POST, "/api/v1/questions", &teacher_cookie,
+        json!({"question_type":"ESSAY","content":"Giải thích câu trả lời","default_score":"3.00","options":[]}), StatusCode::OK,
+    ).await;
+    let written_quiz = assignment_request(
+        &app, Method::POST, "/api/v1/quizzes", &teacher_cookie,
+        json!({"title":"Đề có câu trả lời viết","question_public_ids":[fill["public_id"], essay["public_id"]]}), StatusCode::OK,
+    ).await;
+    let assigned = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/quiz-assignments",
+        &teacher_cookie,
+        json!({"quiz_public_id":written_quiz["public_id"],"class_public_id":class_pub}),
+        StatusCode::OK,
+    )
+    .await;
+    let start_path = format!(
+        "/api/v1/attempts/start/{}",
+        assigned["assignment_public_id"].as_str().unwrap()
+    );
+    let written = assignment_request(
+        &app,
+        Method::POST,
+        &start_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let written_id = written["attempt_public_id"].as_str().unwrap();
+    assert_eq!(written["questions"][0]["question_type"], "FILL_BLANK");
+    assert_eq!(written["questions"][0]["options"], json!([]));
+    let answer_path = format!("/api/v1/attempts/{written_id}/answers");
+    for (position, answer) in [(1, "  HÀ NỘI "), (2, "Giải thích bằng văn bản")] {
+        assignment_request(
+            &app,
+            Method::POST,
+            &answer_path,
+            &student_cookie,
+            json!({"display_order":position,"student_answer":answer}),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    let resumed = assignment_request(
+        &app,
+        Method::POST,
+        &start_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        resumed["questions"][1]["student_answer"],
+        "Giải thích bằng văn bản"
+    );
+    let submitted = assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/attempts/{written_id}/submit"),
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(submitted["final_score"].is_null());
+    let grade_path = format!("/api/v1/attempts/{written_id}/manual-grades");
+    let grade = json!({"grades":[{"display_order":2,"score":"2.50","comment":"Có lập luận."}]});
+    assignment_request(
+        &app,
+        Method::POST,
+        &grade_path,
+        &student_cookie,
+        grade.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let graded = assignment_request(
+        &app,
+        Method::POST,
+        &grade_path,
+        &teacher_cookie,
+        grade,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(graded["final_score"], "4.50");
+    let review = assignment_request(
+        &app,
+        Method::GET,
+        &format!("/api/v1/attempts/{written_id}/review"),
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(review["final_score"], "4.50");
+    assert_eq!(review["questions"][1]["teacher_comment"], "Có lập luận.");
+    let removal = format!("/api/v1/classes/{class_pub}/students/{assigned_student}/remove");
+    assignment_request(
+        &app,
+        Method::POST,
+        &removal,
+        &student_cookie,
+        json!(null),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &removal,
+        &teacher_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::GET,
+        &format!("/api/v1/classes/{class_pub}"),
+        &student_cookie,
+        json!(null),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1357,6 +2228,214 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
         .unwrap()
         .to_string();
 
+    let mut service_config = AppConfig::for_testing(String::new());
+    service_config.google_drive_enabled = true;
+    service_config.google_drive_teacher_client_id = Some("synthetic-client".into());
+    service_config.google_drive_teacher_client_secret = Some("synthetic-secret".into());
+    service_config.google_drive_teacher_redirect_uri =
+        Some("http://127.0.0.1:18091/auth/google/drive/callback".into());
+    service_config.token_encryption_key =
+        Some(base64::engine::general_purpose::STANDARD.encode([17; 32]));
+    let push_private = URL_SAFE_NO_PAD.encode([3; 32]);
+    let push_key = sad_web_push::VapidSignatureBuilder::from_base64_no_sub(&push_private).unwrap();
+    let push_public = URL_SAFE_NO_PAD.encode(push_key.get_public_key());
+    service_config.web_push_enabled = true;
+    service_config.web_push_public_key = Some(push_public.clone());
+    service_config.web_push_private_key = Some(push_private);
+    service_config.web_push_subject = Some("mailto:fixture@example.invalid".into());
+    let service_app = build_router(AppState {
+        config: Arc::new(service_config),
+        db: db.clone(),
+        metrics: Arc::new(AppMetrics::default()),
+    });
+    let config = assignment_request(
+        &service_app,
+        Method::GET,
+        "/api/v1/notifications/push-config",
+        &s_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(config["vapid_public_key"], push_public);
+    let endpoint = format!("https://fcm.googleapis.com/fcm/send/fixture-{suffix}");
+    let subscription = json!({"endpoint":endpoint, "public_key":push_public,
+        "auth_token":URL_SAFE_NO_PAD.encode([7; 16])});
+    let subscribed = assignment_request(
+        &service_app,
+        Method::POST,
+        "/api/v1/notifications/push-subscribe",
+        &s_cookie,
+        subscription.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    let same = assignment_request(
+        &service_app,
+        Method::POST,
+        "/api/v1/notifications/push-subscribe",
+        &s_cookie,
+        subscription,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(subscribed, same);
+    let unsubscribe = json!({"endpoint":endpoint});
+    assignment_request(
+        &service_app,
+        Method::POST,
+        "/api/v1/notifications/push-unsubscribe",
+        &t_cookie,
+        unsubscribe.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM push_subscriptions WHERE public_id = ?")
+            .bind(subscribed["public_id"].as_str())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 1);
+    assignment_request(
+        &service_app,
+        Method::POST,
+        "/api/v1/notifications/push-unsubscribe",
+        &s_cookie,
+        unsubscribe,
+        StatusCode::OK,
+    )
+    .await;
+    let auth_url = assignment_request(
+        &service_app,
+        Method::GET,
+        "/api/v1/google-drive/auth-url",
+        &t_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        auth_url["authorization_url"]
+            .as_str()
+            .unwrap()
+            .contains("code_challenge_method=S256")
+    );
+    assignment_request(
+        &service_app,
+        Method::POST,
+        "/api/v1/google-drive/callback",
+        &t_cookie,
+        json!({"code":"no-network-code","state":auth_url["state"]}),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+
+    let boundary = "easyconnect-text-exam";
+    let import_file = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sample.txt\"\r\n\r\nCâu 1. Hai cộng hai?\nA. 3\nB. 4\nĐáp án: B\r\n--{boundary}--\r\n"
+    );
+    let uploaded = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/exam-imports/upload")
+                .header(header::COOKIE, &t_cookie)
+                .header("x-csrf-token", csrf_header(&app, &t_cookie).await)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(import_file))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(uploaded.status(), StatusCode::OK);
+    let uploaded = read_json(uploaded).await;
+    let import_id = uploaded["data"]["public_id"].as_str().unwrap();
+    let draft_path = format!("/api/v1/exam-imports/{import_id}");
+    assert_eq!(
+        uploaded["data"]["draft"]["questions"][0]["answer_verified"],
+        false
+    );
+    let mut questions = uploaded["data"]["draft"]["questions"].clone();
+    if let Some(options) = questions[0]["options"].as_array_mut() {
+        for (index, option) in options.iter_mut().enumerate() {
+            option["is_correct"] = json!(index == 1);
+        }
+    }
+    let commit_path = format!("{draft_path}/commit");
+    assignment_request(
+        &app,
+        Method::POST,
+        &format!("{commit_path}?revision=1"),
+        &t_cookie,
+        json!(null),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    questions[0]["answer_verified"] = json!(true);
+    let edit = json!({"quiz_title": "Đề nhập đã duyệt", "questions": questions, "revision": 1});
+    let saved = assignment_request(
+        &app,
+        Method::PUT,
+        &draft_path,
+        &t_cookie,
+        edit.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(saved["revision"], 2);
+    assignment_request(
+        &app,
+        Method::PUT,
+        &draft_path,
+        &t_cookie,
+        edit,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &format!("{commit_path}?revision=1"),
+        &t_cookie,
+        json!(null),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let committed = assignment_request(
+        &app,
+        Method::POST,
+        &format!("{commit_path}?revision=2"),
+        &t_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(committed["questions_imported"], 1);
+    let retry = assignment_request(
+        &app,
+        Method::POST,
+        &format!("{commit_path}?revision=2"),
+        &t_cookie,
+        json!(null),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(retry, committed);
+    assignment_request(
+        &app,
+        Method::DELETE,
+        &format!("{draft_path}?revision=2"),
+        &t_cookie,
+        json!(null),
+        StatusCode::CONFLICT,
+    )
+    .await;
+
     // Update profile name + inspect security state
     let res = app
         .clone()
@@ -1366,6 +2445,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
                 .uri("/api/v1/me/name")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &t_cookie)
+                .header("x-csrf-token", csrf_header(&app, &t_cookie).await)
                 .body(Body::from(
                     json!({ "name": "WaveB Teacher Updated" }).to_string(),
                 ))
@@ -1381,6 +2461,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
             Request::builder()
                 .uri("/api/v1/account/security")
                 .header(header::COOKIE, &t_cookie)
+                .header("x-csrf-token", csrf_header(&app, &t_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1449,6 +2530,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
                 .uri("/api/v1/classes")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &t_cookie)
+                .header("x-csrf-token", csrf_header(&app, &t_cookie).await)
                 .body(Body::from(
                     json!({ "name": "Lớp Toán WaveB", "join_policy": "AUTO_APPROVE" }).to_string(),
                 ))
@@ -1470,6 +2552,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
                 .uri(format!("/api/v1/classes/{cls_pub}/invite/regenerate"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &t_cookie)
+                .header("x-csrf-token", csrf_header(&app, &t_cookie).await)
                 .body(Body::from(json!({ "approval_mode": "AUTO" }).to_string()))
                 .unwrap(),
         )
@@ -1502,6 +2585,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
                 .uri("/api/v1/classes/join")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &s_cookie)
+                .header("x-csrf-token", csrf_header(&app, &s_cookie).await)
                 .body(Body::from(json!({ "class_code": cls_code }).to_string()))
                 .unwrap(),
         )
@@ -1518,6 +2602,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
                 .uri(format!("/api/v1/classes/{cls_pub}/comments"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, &t_cookie)
+                .header("x-csrf-token", csrf_header(&app, &t_cookie).await)
                 .body(Body::from(
                     json!({
                         "student_public_id": s_pub,
@@ -1539,6 +2624,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
             Request::builder()
                 .uri(format!("/api/v1/classes/{cls_pub}/comments"))
                 .header(header::COOKIE, &s_cookie)
+                .header("x-csrf-token", csrf_header(&app, &s_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1570,6 +2656,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
                     format!("multipart/form-data; boundary={boundary}"),
                 )
                 .header(header::COOKIE, &t_cookie)
+                .header("x-csrf-token", csrf_header(&app, &t_cookie).await)
                 .body(Body::from(mp_body))
                 .unwrap(),
         )
@@ -1588,6 +2675,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
                 .uri(format!("/api/v1/files/{file_pub}/download"))
                 .header(header::RANGE, "bytes=0-7")
                 .header(header::COOKIE, &t_cookie)
+                .header("x-csrf-token", csrf_header(&app, &t_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1653,12 +2741,14 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
     .execute(&db)
     .await
     .unwrap();
+    let token = csrf_header(&app, &t_cookie).await;
     let activate = || {
         app.clone().oneshot(
             Request::builder()
                 .method(Method::POST)
                 .uri(&unarchive)
                 .header(header::COOKIE, &t_cookie)
+                .header("x-csrf-token", &token)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1702,6 +2792,7 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
             Request::builder()
                 .uri("/api/v1/dashboard")
                 .header(header::COOKIE, &s_cookie)
+                .header("x-csrf-token", csrf_header(&app, &s_cookie).await)
                 .body(Body::empty())
                 .unwrap(),
         )

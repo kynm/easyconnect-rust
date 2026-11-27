@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import ClassGradebook from '../components/ClassGradebook.vue'
+import ClassRoadmap, { type RoadmapPhase } from '../components/ClassRoadmap.vue'
 import { useAuthStore } from '../stores/auth'
 import { apiRequest, type ClassItem } from '../services/api'
 
@@ -11,13 +12,6 @@ interface FeedPost {
   author_name: string
   content: string
   is_pinned: boolean
-}
-
-interface RoadmapPhase {
-  public_id: string
-  title: string
-  is_completed: boolean
-  note: string | null
 }
 
 interface StudentComment {
@@ -49,7 +43,11 @@ interface QuizAssignItem {
   duration_minutes: number
   attempt_limit: number
   attempts_used: number
+  open_at: string | null
+  close_at: string | null
 }
+
+const dateTimeFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' })
 
 const route = useRoute()
 const auth = useAuthStore()
@@ -69,6 +67,7 @@ const joinRequests = ref<JoinReqItem[]>([])
 const inviteToken = ref<string | null>(null)
 const inviteMode = ref('REQUIRE_APPROVAL')
 const managing = ref(false)
+const memberNotice = ref('')
 
 const newPost = ref('')
 const posting = ref(false)
@@ -241,6 +240,22 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
     managing.value = false
   }
 }
+
+async function removeMember(member: MemberItem) {
+  if (managing.value || !window.confirm(`Xóa ${member.name} khỏi lớp?`)) return
+  managing.value = true
+  error.value = null
+  memberNotice.value = ''
+  try {
+    await apiRequest(`${classEndpoint}/students/${encodeURIComponent(member.user_public_id)}/remove`, { method: 'POST' })
+    members.value = members.value.filter(row => row.user_public_id !== member.user_public_id)
+    memberNotice.value = 'Đã xóa học sinh khỏi lớp.'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Không thể xóa học sinh khỏi lớp.'
+  } finally {
+    managing.value = false
+  }
+}
 </script>
 
 <template>
@@ -394,6 +409,12 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
           <div>
             <h3 class="font-bold text-slate-900">{{ qa.quiz_title }}</h3>
             <p class="mt-1 text-xs text-slate-500">Thời gian: {{ qa.duration_minutes }} phút · Giới hạn lượt: {{ qa.attempt_limit }}</p>
+            <p v-if="qa.open_at" class="mt-1 text-xs text-slate-600">
+              Mở lúc <time :datetime="qa.open_at">{{ dateTimeFormat.format(new Date(qa.open_at)) }}</time>
+            </p>
+            <p v-if="qa.close_at" class="mt-1 text-xs text-slate-600">
+              Đóng lúc <time :datetime="qa.close_at">{{ dateTimeFormat.format(new Date(qa.close_at)) }}</time>
+            </p>
           </div>
           <router-link v-if="isTeacher" :to="`/teacher/quizzes/${qa.quiz_public_id}/analytics`" class="inline-flex min-h-[44px] items-center rounded-xl border border-blue-600 px-4 text-sm font-semibold text-blue-600">
             Xem phổ điểm
@@ -405,18 +426,8 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
       </section>
 
       <!-- Roadmap -->
-      <section v-else-if="activeTab === 'roadmap'" class="space-y-3">
-        <div v-if="phases.length === 0" class="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">Chưa có lộ trình học tập.</div>
-        <div v-for="ph in phases" :key="ph.public_id" class="flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div>
-            <h3 class="font-bold text-slate-900">{{ ph.title }}</h3>
-            <p v-if="ph.note" class="mt-1 text-xs text-slate-500">{{ ph.note }}</p>
-          </div>
-          <span class="rounded-lg px-3 py-1 text-xs font-bold" :class="ph.is_completed ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'">
-            {{ ph.is_completed ? 'Hoàn thành' : 'Đang học' }}
-          </span>
-        </div>
-      </section>
+      <ClassRoadmap v-else-if="activeTab === 'roadmap'" :endpoint="classEndpoint" :phases="phases"
+        :staff="canUpdate" :roster="members" @phase-created="phase => phases.push(phase)" />
 
       <!-- Comments -->
       <section v-else-if="activeTab === 'comments'" class="space-y-4">
@@ -470,10 +481,16 @@ async function handleJoinReq(reqPub: string, action: 'approve' | 'reject') {
 
         <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 class="mb-3 font-bold text-slate-900">Thành viên lớp ({{ members.length }})</h2>
+          <p v-if="memberNotice" role="status" class="mb-2 text-sm text-emerald-800">{{ memberNotice }}</p>
           <div class="divide-y divide-slate-100 text-sm">
-            <div v-for="m in members" :key="m.user_public_id" class="flex items-center justify-between py-2">
+            <div v-for="m in members" :key="m.user_public_id" class="flex flex-wrap items-center justify-between gap-2 py-2">
               <span class="font-medium text-slate-900">{{ m.name }}</span>
-              <span class="rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">{{ m.role }} · {{ m.status }}</span>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">{{ m.role }} · {{ m.status }}</span>
+                <button v-if="canUpdate && m.role === 'STUDENT' && m.status === 'ACTIVE'" type="button" :disabled="managing"
+                  :aria-label="`Xóa ${m.name} khỏi lớp`" class="min-h-[44px] rounded-lg border px-3 text-xs font-semibold text-red-700"
+                  @click="removeMember(m)">Xóa khỏi lớp</button>
+              </div>
             </div>
           </div>
         </div>

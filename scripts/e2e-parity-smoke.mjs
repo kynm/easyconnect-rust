@@ -1,18 +1,27 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { mkdir, mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const require = createRequire(process.env.EASYCONNECT_BROWSER_PACKAGE ??
   'D:/laragon/www/easyconnect/package.json')
 const puppeteer = require('puppeteer-core')
-const origin = new URL(process.env.EC_E2E_ORIGIN ?? 'http://127.0.0.1:18091').origin
-assert.match(origin, /^http:\/\/(127\.0\.0\.1|localhost):\d+$/)
+const comparison = process.argv.includes('--comparison')
+const origin = comparison ? 'https://connectrust.easycheck.io.vn' :
+  new URL(process.env.EC_E2E_ORIGIN ?? 'http://127.0.0.1:18091').origin
+if (!comparison) assert.match(origin, /^http:\/\/(127\.0\.0\.1|localhost):\d+$/)
 const executablePath = process.env.EASYCONNECT_BROWSER_EXE ??
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 
-assert.equal((await fetch(`${origin}/health/ready`)).status, 200)
 const browser = await puppeteer.launch({ executablePath, headless: true })
 const failures = []
+const fixtureDir = await mkdtemp(join(tmpdir(), 'easyconnect-essay-'))
+const essayFile = join(fixtureDir, 'tài-liệu-tự-luận.pdf')
+const examFile = join(fixtureDir, 'De-thi-doi-chieu.txt')
+await writeFile(essayFile, '%PDF-1.4\nEasyConnect staging exercise\n%%EOF\n')
+await writeFile(examFile, 'Câu 1. Hai cộng hai?\nA. 3\nB. 4\nĐáp án: B\n')
 
 function monitor(page) {
   page.on('pageerror', (error) => failures.push(error.message))
@@ -26,10 +35,17 @@ function monitor(page) {
 async function submitForm(page, endpoint, selector) {
   const pending = page.waitForResponse((response) =>
     response.url() === `${origin}${endpoint}` && response.request().method() === 'POST')
-  await page.locator(selector).click()
+  await clickCentered(page, selector)
   const response = await pending
   assert.equal(response.status(), 200, endpoint)
   return (await response.json()).data
+}
+
+async function clickCentered(page, selector) {
+  const control = await page.waitForSelector(selector, { visible: true })
+  assert.ok(control, selector)
+  await control.evaluate(element => element.scrollIntoView({ block: 'center', inline: 'nearest' }))
+  await page.locator(selector).click()
 }
 
 async function verifyVisibleHeading(page, path, title) {
@@ -39,17 +55,50 @@ async function verifyVisibleHeading(page, path, title) {
   {}, path, title)
 }
 
+async function browserJson(page, path, payload) {
+  const result = await page.evaluate(async ({ path, payload }) => {
+    let init
+    if (payload !== undefined) {
+      const session = await fetch('/api/v1/auth/session', { cache: 'no-store' })
+      const csrf = session.headers.get('x-csrf-token')
+      await session.body?.cancel()
+      if (!session.ok || !csrf) throw new Error('Authenticated session required')
+      init = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf },
+        body: JSON.stringify(payload)
+      }
+    }
+    const response = await fetch(path, init)
+    return { status: response.status, data: (await response.json()).data }
+  }, { path, payload })
+  assert.equal(result.status, 200, path)
+  return result.data
+}
+
 async function login(page, role) {
   const username = `parity_${randomUUID().replaceAll('-', '').slice(0, 14)}`
   const password = `Parity!${randomUUID()}`
-  const fixture = await fetch(`${origin}/api/v1/auth/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: `QA ${role}`, username, password, role })
-  })
-  assert.equal(fixture.status, 200, `create ${role} fixture`)
-  await fixture.body?.cancel()
-  await page.goto(`${origin}/login`)
+  const registrationContext = await browser.createBrowserContext()
+  try {
+    const registrationPage = await registrationContext.newPage()
+    const ready = await registrationPage.goto(`${origin}/health/ready`, { waitUntil: 'domcontentloaded' })
+    assert.equal(ready?.status(), 200)
+    const status = await registrationPage.evaluate(async fixture => {
+      const response = await fetch('/api/v1/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(fixture)
+      })
+      await response.body?.cancel()
+      return response.status
+    }, { name: `QA ${role}`, username, password, role })
+    assert.equal(status, 200, `create ${role} fixture`)
+  } finally {
+    await registrationContext.close()
+  }
+  await page.goto(`${origin}/login`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('#identifier', { visible: true })
   await page.type('#identifier', username)
   await page.type('#password', password)
   await page.click('button[type=submit]')
@@ -64,6 +113,7 @@ try {
   monitor(teacher)
   await teacher.setViewport({ width: 360, height: 800 })
   await teacher.goto(origin)
+  await teacher.waitForSelector('button[aria-controls=public-mobile-navigation]', { visible: true })
   await teacher.click('button[aria-controls=public-mobile-navigation]')
   assert.equal(await teacher.$eval('button[aria-controls=public-mobile-navigation]',
     (menu) => menu.getAttribute('aria-expanded')), 'true')
@@ -73,6 +123,31 @@ try {
   await teacher.evaluate(() => navigator.serviceWorker.ready.then(() => undefined))
   await teacher.reload()
   await teacher.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+  const workerTarget = await browser.waitForTarget(target =>
+    target.type() === 'service_worker' && target.url() === `${origin}/sw.js`)
+  const worker = await workerTarget.worker()
+  const pushNotice = await worker.evaluate(async () => {
+    const original = self.registration.showNotification
+    let shown
+    self.registration.showNotification = async (title, options) => { shown = { title, ...options } }
+    try {
+      let displaying
+      const event = new Event('push')
+      Object.assign(event, {
+        data: { json: () => ({ tag: '01ARZ3NDEKTSV4RRFFQ69G5FAV', body: 'Nội dung thử riêng tư' }) },
+        waitUntil: promise => { displaying = promise },
+      })
+      self.dispatchEvent(event)
+      await displaying
+      return shown
+    } finally {
+      self.registration.showNotification = original
+    }
+  })
+  assert.deepEqual(pushNotice, {
+    title: 'EasyConnect', body: 'Bạn có thông báo mới.', tag: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+  })
+  console.log('PASS Service Worker handles a synthetic Web Push without showing message details')
   await teacher.goto(`${origin}/app?source=pwa`)
   await teacher.waitForFunction(() => location.pathname === '/login' &&
     Boolean(document.querySelector('form input[autocomplete="current-password"]')))
@@ -124,13 +199,72 @@ try {
   for (const route of ['exam-import', 'quizzes', 'subscription', 'settings']) {
     assert.ok(await teacher.$(`#workspace-mobile-menu a[href="/teacher/${route}"]`))
   }
-  await teacher.click('#workspace-mobile-menu a[href="/teacher/assignments"]')
+  await teacher.goto(`${origin}/teacher/exam-import`)
+  await verifyVisibleHeading(teacher, '/teacher/exam-import', 'Nhập đề thi')
+  await teacher.waitForSelector('input[type=file]:not([disabled])')
+  await (await teacher.$('input[type=file]')).uploadFile(examFile)
+  await teacher.waitForSelector('form fieldset input[type=checkbox]:enabled', { visible: true })
+  const answerChoices = await teacher.$$('form fieldset input[type=checkbox]')
+  assert.equal(answerChoices.length, 3)
+  for (const [index, choice] of answerChoices.slice(0, 2).entries()) {
+    if (await choice.evaluate(input => input.checked) !== (index === 1)) await choice.click()
+  }
+  assert.equal(await answerChoices[2].evaluate(input => input.checked), false)
+  await answerChoices[2].click()
+  assert.equal(await answerChoices[2].evaluate(input => input.checked), true)
+  await clickCentered(teacher, 'form button[type=submit]:enabled ::-p-text(Lưu bản nháp)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã lưu bản nháp.'))
+  await teacher.reload()
+  await teacher.locator('button ::-p-text(Mở)').click()
+  const committing = teacher.waitForResponse(response =>
+    new URL(response.url()).pathname.endsWith('/commit') && response.request().method() === 'POST')
+  await teacher.locator('button ::-p-text(Tạo đề thi)').click()
+  const committed = await committing
+  assert.equal(committed.status(), 200)
+  const { quiz_public_id: importedQuiz } = (await committed.json()).data
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã tạo đề thi gồm 1 câu'))
+  console.log('PASS edit, confirm, save, reload and commit imported exam')
+
+  await teacher.goto(`${origin}/teacher/classes/${classroom.public_id}`)
+  await teacher.locator('#class-section-roadmap').click()
+  await teacher.waitForSelector('#roadmap-phase-title', { visible: true })
+  await teacher.type('#roadmap-phase-title', 'Giai đoạn ôn tập')
+  await teacher.locator('button ::-p-text(Thêm giai đoạn)').click()
+  await teacher.locator('button ::-p-text(Thêm mục học)').click()
+  await teacher.type('#roadmap-item-title', 'Giải bài mẫu')
+  await teacher.locator('button ::-p-text(Lưu và giao mục)').click()
+  await teacher.locator('button ::-p-text(Đánh giá học sinh)').click()
+  await clickCentered(teacher, 'button ::-p-text(Sửa đánh giá)')
+  await teacher.waitForSelector('article form select', { visible: true, timeout: 8000 }).catch(async error => {
+    const detail = await teacher.evaluate(() => ({
+      text: document.querySelector('article')?.innerText,
+      fields: [...document.querySelectorAll('article input, article select, article textarea')].map(field => ({
+        tag: field.tagName, form: field.form?.tagName, visible: field.getBoundingClientRect().height > 0,
+      })),
+    }))
+    throw new Error(`Roadmap evaluation unavailable: ${JSON.stringify(detail)} ${failures.join(', ')} ${error.message}`)
+  })
+  await teacher.select('article form select', 'ACHIEVED')
+  await teacher.type('article form textarea', 'Đã hoàn thành bài mẫu.')
+  await clickCentered(teacher, 'button ::-p-text(Lưu đánh giá)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã công bố đánh giá.'))
+  await student.goto(`${origin}${studentClass}`)
+  await student.locator('#class-section-roadmap').click()
+  await student.waitForFunction(() => document.body.innerText.includes('Đã hoàn thành bài mẫu.') &&
+    document.body.innerText.includes('1/1 mục đạt yêu cầu'))
+  console.log('PASS teacher assigns a roadmap item and student sees published evaluation')
+
+  await teacher.goto(`${origin}/teacher/assignments`)
   await verifyVisibleHeading(teacher, '/teacher/assignments', 'Danh mục Bài tập')
   await teacher.locator('button ::-p-text(Tạo bài tập mới)').click()
-  const assignmentTitle = 'Bài tập kiểm thử đối chiếu'
-  await teacher.type('[aria-label="Tiêu đề bài tập"]', assignmentTitle)
+  const assignmentTitle = 'Bài tập kiểm thử đã chỉnh sửa'
+  await teacher.type('[aria-label="Tiêu đề bài tập"]', 'Bài tập kiểm thử đối chiếu')
   await teacher.select('[aria-label="Hình thức nộp"]', 'TEXT')
   await teacher.locator('form button[type=submit] ::-p-text(Tạo bài tập)').click()
+  await teacher.locator('article button ::-p-text(Sửa bài tập)').click()
+  await teacher.locator('article form input[type=text]').fill(assignmentTitle)
+  await teacher.locator('article button ::-p-text(Lưu bài tập)').click()
+  await teacher.waitForFunction((title) => document.querySelector('article h2')?.textContent === title, {}, assignmentTitle)
   await teacher.locator('article button ::-p-text(Giao cho Lớp)').click()
   await teacher.select('dialog select', classroom.public_id)
   await teacher.locator('dialog button ::-p-text(Xác nhận giao bài)').click()
@@ -148,7 +282,7 @@ try {
   await student.waitForFunction(() => document.body.innerText.includes('Đã nộp bài thành công.'))
   await teacher.locator('article button ::-p-text(Xem bài nộp)').click()
   await teacher.waitForFunction(() => document.body.innerText.includes('Bài làm văn bản trên Edge.'))
-  await teacher.locator('article button ::-p-text(Chấm bài)').click()
+  await clickCentered(teacher, 'article button ::-p-text(Chấm bài)')
   await teacher.locator('article form input[type=number]').fill('8.5')
   await teacher.type('article form textarea', 'Đã xác minh trên Edge.')
   await teacher.click('article form button[type=submit]')
@@ -166,6 +300,64 @@ try {
   assert.deepEqual(failures, [])
   console.log('PASS mobile workspace navigation, publish homework, submit text, grade, reopen results and class gradebook')
 
+  await teacher.goto(`${origin}/teacher/essay-assessments`)
+  await teacher.locator('button ::-p-text(Tạo bài tự luận)').click()
+  await teacher.waitForSelector(`form select option[value="${classroom.public_id}"]`)
+  await teacher.select('form select', classroom.public_id)
+  await teacher.type('form input[type=text]', 'Bài tự luận có tệp')
+  await teacher.$$eval('input[type="datetime-local"]', ([open, close]) => {
+    for (const [input, offset] of [[open, -5], [close, 10]]) {
+      const date = new Date(Date.now() + offset * 60_000)
+      date.setMinutes(date.getMinutes() - date.getTimezoneOffset())
+      input.value = date.toISOString().slice(0, 16)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })
+  await (await teacher.$('form input[type=file]')).uploadFile(essayFile)
+  const essay = await submitForm(teacher, '/api/v1/essay-assessments', 'button ::-p-text(Lưu nháp đề)')
+  console.log('PASS create essay draft from teacher form')
+  await teacher.locator('button ::-p-text(Công bố đề)').click()
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã công bố bài tự luận.'))
+  await student.goto(`${origin}/student/assignments`)
+  const essayCard = 'article ::-p-text(Bài tự luận có tệp)'
+  await student.waitForSelector(essayCard)
+  const promptUrl = `/api/v1/essay-assessments/${essay.public_id}/files/0`
+  assert.equal(await student.evaluate(async (url) => (await fetch(url)).status, promptUrl), 200)
+  console.log('PASS student reads published essay and private prompt file')
+  await student.locator('article button ::-p-text(Làm bài)').click()
+  await (await student.$('article form input[type=file]')).uploadFile(essayFile)
+  const essaySubmission = await submitForm(student, `/api/v1/assignments/${essay.public_id}/submissions/upload`, 'article form button ::-p-text(Nộp bài)')
+  console.log('PASS student uploads essay through assignment form')
+  const essayRoster = teacher.waitForResponse(response => response.url() === `${origin}/api/v1/assignment-publications/${essay.public_id}/submissions`)
+  await teacher.locator('article button ::-p-text(Xem bài nộp)').click()
+  const essayRosterResponse = await essayRoster
+  assert.equal(essayRosterResponse.status(), 200)
+  assert.equal((await essayRosterResponse.json()).data[0].public_id, essaySubmission.public_id)
+  await clickCentered(teacher, 'article button ::-p-text(Chấm bài)')
+  console.log('PASS teacher opens submitted essay')
+  await teacher.waitForSelector('article form input[type=number]', { visible: true })
+  await teacher.type('article form input[type=number]', '7.25')
+  await teacher.type('article form textarea', 'Đã đọc tệp bài làm.')
+  await (await teacher.$('article form input[type=file]')).uploadFile(essayFile)
+  assert.equal(await teacher.$eval('article form input[type=number]', input => input.value), '7.25')
+  assert.equal(await teacher.$eval('article form', form => form.checkValidity()), true, 'valid essay grade form')
+  const draftGrade = teacher.waitForResponse(response =>
+    response.url() === `${origin}/api/v1/essay-submissions/${essaySubmission.public_id}/draft-grade`,
+  { timeout: 15000 }).catch(async error => {
+    const alert = await teacher.$eval('[role=alert]', node => node.innerText).catch(() => '')
+    throw new Error(`Essay grade request failed: ${alert || failures.join(', ') || error.message}`)
+  })
+  await clickCentered(teacher, 'article form button ::-p-text(Lưu điểm nháp)')
+  assert.equal((await draftGrade).status(), 200)
+  console.log('PASS teacher saves draft essay grade')
+  const feedbackUrl = `/api/v1/essay-submissions/${essaySubmission.public_id}/feedback/0`
+  assert.equal(await student.evaluate(async (url) => (await fetch(url)).status, feedbackUrl), 404)
+  await submitForm(teacher, `/api/v1/essay-submissions/${essaySubmission.public_id}/publish-grade`, 'button ::-p-text(Công bố điểm)')
+  await student.reload()
+  await student.waitForFunction(() => document.body.innerText.includes('7.25') && document.body.innerText.includes('Đã đọc tệp bài làm.'))
+  assert.equal(await student.evaluate(async (url) => (await fetch(url)).status, feedbackUrl), 200)
+  console.log('PASS essay draft, publish, student file submission, private grade and released feedback')
+
   await teacher.setViewport({ width: 1366, height: 768 })
   await teacher.goto(`${origin}/teacher/questions`)
   await teacher.type('textarea[placeholder="Nội dung câu hỏi..."]', 'Một cộng một bằng mấy?')
@@ -180,7 +372,22 @@ try {
   await teacher.waitForSelector(`form select option[value="${quiz.public_id}"]`)
   await teacher.select('form select:first-of-type', quiz.public_id)
   await teacher.select('form select:nth-of-type(2)', classroom.public_id)
+  await teacher.$$eval('input[type="datetime-local"]', ([open, close]) => {
+    for (const [input, offset] of [[open, -5], [close, 10]]) {
+      const date = new Date(Date.now() + offset * 60_000)
+      date.setMinutes(date.getMinutes() - date.getTimezoneOffset())
+      input.value = date.toISOString().slice(0, 16)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })
   const test = await submitForm(teacher, '/api/v1/quiz-assignments', 'button ::-p-text(Giao đề ngay)')
+
+  await student.goto(`${origin}${studentClass}`)
+  await student.locator('#class-section-quizzes').click()
+  await student.waitForSelector('article time[datetime]')
+  const schedule = await student.$$eval('article time[datetime]', nodes => nodes.map(node => Date.parse(node.dateTime)))
+  assert.equal(schedule.length, 2)
+  assert.ok(schedule[0] < Date.now() && Date.now() < schedule[1], 'student sees the assigned schedule')
 
   await student.goto(`${origin}/student/quiz/${test.assignment_public_id}`)
   await student.locator('section button ::-p-text(Hai)').click()
@@ -193,8 +400,89 @@ try {
   await student.waitForFunction(() => document.body.innerText.includes('Điểm số: 1.00') &&
     document.body.innerText.includes('Đáp án đúng'))
   assert.equal(await student.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+  await teacher.goto(`${origin}/teacher/quizzes/${quiz.public_id}/analytics`)
+  await teacher.locator('button ::-p-text(Điều chỉnh điểm)').click()
+  await teacher.locator('article input[type=number]').fill('0.75')
+  await teacher.locator('article input[type=text]').fill('Đối chiếu điểm sau khi chấm')
+  await teacher.locator('article button ::-p-text(Lưu điểm)').click()
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã lưu điểm lượt làm bài.'))
+  await student.reload()
+  await student.waitForFunction(() => document.body.innerText.includes('Điểm số: 0.75'))
+  console.log('PASS scheduled quiz, autosave, review and teacher score adjustment')
+
+  await teacher.goto(`${origin}/teacher/questions`)
+  await teacher.waitForSelector('select:has(option[value=ESSAY])')
+  await teacher.select('select:has(option[value=ESSAY])', 'ESSAY')
+  await teacher.type('textarea[placeholder="Nội dung câu hỏi..."]', 'Giải thích cách làm của em.')
+  const written = await submitForm(teacher, '/api/v1/questions', 'button ::-p-text(Lưu câu hỏi)')
+  await teacher.goto(`${origin}/teacher/quizzes`)
+  await teacher.type('[placeholder="Tên đề kiểm tra..."]', 'Đề kiểm thử câu viết')
+  const writtenCheckbox = `input[type=checkbox][value="${written.public_id}"]`
+  await clickCentered(teacher, writtenCheckbox)
+  const writtenQuiz = await submitForm(teacher, '/api/v1/quizzes', 'button ::-p-text(Tạo đề thi)')
+  await teacher.waitForSelector(`form select option[value="${writtenQuiz.public_id}"]`)
+  await teacher.select('form select:first-of-type', writtenQuiz.public_id)
+  await teacher.select('form select:nth-of-type(2)', classroom.public_id)
+  const writtenTest = await submitForm(teacher, '/api/v1/quiz-assignments', 'button ::-p-text(Giao đề ngay)')
+  await student.goto(`${origin}/student/quiz/${writtenTest.assignment_public_id}`)
+  await student.waitForSelector('section textarea', { visible: true })
+  await student.type('section textarea', 'Em giải thích cách làm.')
+  await student.waitForFunction(() => document.body.innerText.includes('Đã lưu lên máy chủ'))
+  await student.reload()
+  await student.waitForFunction(() => document.querySelector('section textarea')?.value === 'Em giải thích cách làm.')
+  await clickCentered(student, 'button ::-p-text(Nộp bài)')
+  await clickCentered(student, 'a ::-p-text(Xem lại bài làm)')
+  await student.waitForFunction(() => /^\/student\/attempts\/[^/]+\/review$/.test(location.pathname))
+  const writtenReview = student.url()
+  await teacher.goto(`${origin}/teacher/quizzes/${writtenQuiz.public_id}/analytics`)
+  await clickCentered(teacher, 'a ::-p-text(Chấm câu viết)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Em giải thích cách làm.'))
+  await teacher.type('article input[type=number]', '0.65')
+  await teacher.type('article textarea', 'Nhận xét câu viết.')
+  await clickCentered(teacher, 'form button ::-p-text(Lưu điểm)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã chấm xong lượt thi.'))
+  await student.goto(writtenReview)
+  await student.waitForFunction(() => document.body.innerText.includes('Điểm số: 0.65') &&
+    document.body.innerText.includes('Nhận xét câu viết.'), { timeout: 10000 }).catch(async error => {
+    const review = await student.$eval('main', node => node.innerText.slice(0, 700)).catch(() => '')
+    throw new Error(`Written review unavailable: ${review || error.message}`)
+  })
+  console.log('PASS written exam response, reload, manual grading and student result')
+
+  const classApi = `/api/v1/classes/${classroom.public_id}`
+  const members = await browserJson(teacher, classApi + '/members')
+  const activeStudents = members.filter(member => member.role === 'STUDENT' && member.status === 'ACTIVE')
+  const studentSession = await browserJson(student, '/api/v1/auth/session')
+  assert.deepEqual(activeStudents.map(member => member.user_public_id), [studentSession.public_id])
+
+  const resourceTitle = 'Tài liệu QA đối chiếu lớp'
+  const resource = await browserJson(teacher, '/api/v1/resources', { title: resourceTitle, is_private: true })
+  await browserJson(teacher, `${classApi}/resources/${resource.public_id}/publish`, {})
+  const materials = await browserJson(student, classApi + '/materials')
+  assert.deepEqual(materials.resources.map(item => item.public_id), [resource.public_id])
+  const pendingTitle = 'Bài tập QA chưa nộp'
+  const pendingHomework = await browserJson(teacher, '/api/v1/assignments', { title: pendingTitle, submission_type: 'TEXT' })
+  await browserJson(teacher, `/api/v1/assignments/${pendingHomework.public_id}/publications`, { class_public_id: classroom.public_id })
+  const assignments = await browserJson(student, '/api/v1/learning/assignments')
+  assert.equal(assignments.length, 3)
+
+  await browserJson(teacher, '/api/v1/quiz-assignments', {
+    class_public_id: classroom.public_id,
+    quiz_public_id: importedQuiz
+  })
+  await student.goto(`${origin}${studentClass}`)
+  await student.locator('#class-section-quizzes').click()
+  await student.waitForFunction(() => document.querySelectorAll('main article').length === 3)
+  await student.locator('#class-section-resources').click()
+  await student.waitForFunction(title => document.querySelector('main')?.innerText.includes(title), {}, resourceTitle)
+  const evidenceDir = join('target/migration-qa/sample-class', comparison ? 'comparison' : 'local')
+  await mkdir(evidenceDir, { recursive: true })
+  await student.screenshot({ path: join(evidenceDir, 'student-resource-390x844.png') })
+  console.log('PASS sample classroom contains one active student, one resource, three assignments and three quizzes')
   assert.deepEqual(failures, [])
-  console.log('PASS teacher creates and assigns quiz; student autosaves, reloads, submits and reviews')
 } finally {
   await browser.close()
+  await rm(essayFile, { force: true })
+  await rm(examFile, { force: true })
+  await rmdir(fixtureDir)
 }

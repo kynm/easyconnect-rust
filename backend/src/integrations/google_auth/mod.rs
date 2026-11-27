@@ -216,7 +216,7 @@ pub async fn google_callback(
         uid
     };
 
-    let (cookie, resp) = create_session_and_cookie(&state, user_id, None).await?;
+    let (cookie, resp) = create_session_and_cookie(&state, user_id, None, false).await?;
     record_audit(
         &state.db,
         Some(user_id),
