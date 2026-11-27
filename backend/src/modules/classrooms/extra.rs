@@ -616,18 +616,8 @@ pub async fn list_student_comments(
         return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
     }
 
-    let is_teacher_staff: Option<u64> = sqlx::query_scalar(
-        "SELECT c.id FROM classes c
-         LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
-         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL) LIMIT 1",
-    )
-    .bind(auth.user_id)
-    .bind(&class_pub)
-    .bind(auth.user_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let rows = if let Some(cid) = is_teacher_staff {
+    let rows = if auth.require_role("teacher").is_ok() {
+        let cid = comment_staff_class(&state, &auth, &class_pub).await?;
         sqlx::query_as::<_, StudentCommentDto>(
             "SELECT sc.public_id, s.public_id AS student_public_id, s.name AS student_name, t.name AS teacher_name,
                     sc.period_type, sc.period_key, sc.title, sc.comment_date, sc.comment, sc.created_at
@@ -641,9 +631,10 @@ pub async fn list_student_comments(
         .fetch_all(&state.db)
         .await?
     } else {
+        auth.require_role("student")?;
         let cid: u64 = sqlx::query_scalar(
             "SELECT c.id FROM classes c
-             JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE'
+             JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role = 'STUDENT'
              WHERE c.public_id = ? LIMIT 1",
         )
         .bind(auth.user_id)
@@ -659,7 +650,7 @@ pub async fn list_student_comments(
              JOIN users s ON s.id = sc.student_id
              JOIN users t ON t.id = sc.teacher_id
              WHERE sc.class_id = ? AND sc.student_id = ?
-             ORDER BY sc.comment_date DESC, sc.created_at DESC LIMIT 100",
+             ORDER BY sc.comment_date DESC, sc.id DESC LIMIT 100",
         )
         .bind(cid)
         .bind(auth.user_id)
@@ -668,6 +659,30 @@ pub async fn list_student_comments(
     };
 
     Ok(Json(ApiResponse::ok(rows)))
+}
+
+async fn comment_staff_class(
+    state: &AppState,
+    auth: &AuthContext,
+    public_id: &str,
+) -> AppResult<u64> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(public_id) {
+        return Err(AppError::NotFound("Không tìm thấy lớp học.".into()));
+    }
+    sqlx::query_scalar(
+        "SELECT c.id FROM classes c LEFT JOIN class_members m ON m.class_id = c.id
+         AND m.user_id = ? AND m.status = 'ACTIVE' AND m.role IN ('OWNER','TEACHER','ASSISTANT')
+         WHERE c.public_id = ? AND (c.workspace_id = ? OR c.workspace_id IS NULL)
+           AND (c.owner_teacher_id = ? OR m.id IS NOT NULL) LIMIT 1",
+    )
+    .bind(auth.user_id)
+    .bind(public_id)
+    .bind(auth.active_workspace_id)
+    .bind(auth.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::Forbidden("Bạn không có quyền nhận xét trong lớp này.".into()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -686,22 +701,22 @@ pub async fn create_student_comment(
     Path(class_pub): Path<String>,
     Json(payload): Json<CreateStudentCommentRequest>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &class_pub).await?;
+    let class_id = comment_staff_class(&state, &auth, &class_pub).await?;
     if !is_valid_public_id(&payload.student_public_id) || payload.comment.trim().is_empty() {
         return Err(AppError::Validation(
             "Thiếu học sinh hoặc nội dung nhận xét.".to_string(),
         ));
     }
 
+    let mut tx = state.db.begin().await?;
     let student_id: u64 = sqlx::query_scalar(
         "SELECT u.id FROM users u
-         JOIN class_members cm ON cm.user_id = u.id AND cm.class_id = ? AND cm.status = 'ACTIVE'
-         WHERE u.public_id = ? LIMIT 1",
+         JOIN class_members cm ON cm.user_id = u.id AND cm.class_id = ? AND cm.status = 'ACTIVE' AND cm.role = 'STUDENT'
+         WHERE u.public_id = ? LIMIT 1 FOR UPDATE",
     )
     .bind(class_id)
     .bind(&payload.student_public_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy học sinh trong lớp.".to_string()))?;
 
@@ -714,13 +729,33 @@ pub async fn create_student_comment(
     let p_key = payload
         .period_key
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(String::from)
         .unwrap_or_else(|| Utc::now().format("%Y-%m").to_string());
+    let comment = payload.comment.trim();
+    let title = payload
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if !matches!(
+        p_type.as_str(),
+        "WEEKLY" | "MONTHLY" | "MID_TERM" | "END_TERM" | "SEMESTER" | "CUSTOM"
+    ) || p_key.chars().count() > 100
+        || title.is_some_and(|value| value.chars().count() > 200)
+        || comment.chars().count() > 10_000
+    {
+        return Err(AppError::Validation(
+            "Loại kỳ hoặc độ dài nội dung nhận xét không hợp lệ.".into(),
+        ));
+    }
 
     sqlx::query(
         "INSERT INTO student_comments (public_id, class_id, student_id, teacher_id, period_type, period_key, title, comment_date, comment, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
+         VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_DATE()), ?, NOW(), NOW()) AS incoming
+         ON DUPLICATE KEY UPDATE teacher_id = incoming.teacher_id, period_type = incoming.period_type,
+            title = incoming.title, comment_date = incoming.comment_date, comment = incoming.comment, updated_at = NOW()",
     )
     .bind(&c_pub)
     .bind(class_id)
@@ -728,16 +763,20 @@ pub async fn create_student_comment(
     .bind(auth.user_id)
     .bind(&p_type)
     .bind(&p_key)
-    .bind(payload.title.as_deref())
+    .bind(title)
     .bind(payload.comment_date)
-    .bind(payload.comment.trim())
-    .execute(&state.db)
+    .bind(comment)
+    .execute(&mut *tx)
     .await?;
+    let public_id: String = sqlx::query_scalar(
+        "SELECT public_id FROM student_comments WHERE class_id = ? AND student_id = ? AND period_key = ?",
+    ).bind(class_id).bind(student_id).bind(p_key).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
 
     record_audit(
         &state.db,
         Some(auth.user_id),
-        "STUDENT_COMMENT_CREATED",
+        "STUDENT_COMMENT_SAVED",
         Some("StudentComment"),
         None,
         json!({ "class_public_id": class_pub, "student_public_id": payload.student_public_id }),
@@ -746,7 +785,7 @@ pub async fn create_student_comment(
     )
     .await;
 
-    Ok(Json(ApiResponse::ok(json!({ "public_id": c_pub }))))
+    Ok(Json(ApiResponse::ok(json!({ "public_id": public_id }))))
 }
 
 pub async fn class_learning_summary(

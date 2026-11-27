@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import { apiRequest, apiUpload } from '../services/api'
 
@@ -29,6 +30,7 @@ interface AssignmentItem {
 }
 
 const assignments = ref<AssignmentItem[]>([])
+const route = useRoute()
 const loading = ref(true)
 const error = ref<string | null>(null)
 const submitError = ref('')
@@ -50,6 +52,10 @@ onMounted(async () => {
     error.value = e instanceof Error ? e.message : 'Không thể tải danh sách bài tập.'
   } finally {
     loading.value = false
+  }
+  if (typeof route.query.publication === 'string') {
+    await nextTick()
+    document.getElementById(`assignment-${route.query.publication}`)?.focus()
   }
 })
 
@@ -142,8 +148,10 @@ async function submit(item: AssignmentItem) {
       <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <article
           v-for="item in assignments"
+          :id="`assignment-${item.public_id}`"
           :key="item.public_id"
-          class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+          tabindex="-1"
+          class="scroll-mt-20 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
         >
           <div class="flex items-start justify-between gap-2">
             <h2 class="font-bold text-slate-900">{{ item.title }}</h2>

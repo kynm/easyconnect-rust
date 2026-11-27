@@ -5,6 +5,7 @@ import { apiRequest } from '../services/api'
 export interface RoadmapPhase {
   public_id: string
   title: string
+  expected_completion_date: string | null
   is_completed: boolean
   note: string | null
 }
@@ -32,7 +33,7 @@ const props = defineProps<{
   staff: boolean
   roster: { user_public_id: string; name: string; role: string; status: string }[]
 }>()
-const emit = defineEmits<{ phaseCreated: [phase: RoadmapPhase] }>()
+const emit = defineEmits<{ phasesChanged: [phases: RoadmapPhase[]] }>()
 const url = computed(() => `${props.endpoint}/roadmap`)
 const items = ref<Item[]>([])
 const progress = ref<{ assigned_count: number; achieved_count: number; progress_percent: number }>()
@@ -40,6 +41,8 @@ const roster = ref<Student[]>([])
 const opened = ref('')
 const editing = ref('')
 const phaseTitle = ref('')
+const editingPhase = ref('')
+const phaseDraft = ref({ title: '', expected_completion_date: '', note: '' })
 const newItem = ref({ phase: '', title: '', description: '', date: '', everyone: true, students: [] as string[] })
 const evaluation = ref({ status: 'NOT_ASSESSED', score: '', feedback: '', published: true })
 const busy = ref(false)
@@ -83,9 +86,62 @@ onMounted(() => run(async () => {
 function createPhase() {
   return run(async () => {
     const phase = await apiRequest<RoadmapPhase>(url.value, { method: 'POST', body: JSON.stringify({ title: phaseTitle.value }) })
-    emit('phaseCreated', phase)
+    emit('phasesChanged', [...props.phases, phase])
     phaseTitle.value = ''
     message.value = 'Đã thêm giai đoạn.'
+  })
+}
+
+function startPhaseEdit(phase: RoadmapPhase) {
+  editingPhase.value = phase.public_id
+  phaseDraft.value = {
+    title: phase.title,
+    expected_completion_date: phase.expected_completion_date ?? '',
+    note: phase.note ?? '',
+  }
+}
+
+function replacePhase(updated: RoadmapPhase) {
+  emit('phasesChanged', props.phases.map(phase => phase.public_id === updated.public_id ? updated : phase))
+}
+
+function editPhase() {
+  return run(async () => {
+    const fields = phaseDraft.value
+    const phase = await apiRequest<RoadmapPhase>(`${url.value}/${editingPhase.value}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ...fields, expected_completion_date: fields.expected_completion_date || null }),
+    })
+    replacePhase(phase)
+    editingPhase.value = ''
+    message.value = 'Đã sửa giai đoạn.'
+  })
+}
+
+function markPhase(phase: RoadmapPhase) {
+  return run(async () => {
+    const updated = await apiRequest<RoadmapPhase>(`${url.value}/${phase.public_id}/completion`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_completed: !phase.is_completed }),
+    })
+    replacePhase(updated)
+    message.value = updated.is_completed ? 'Đã đánh dấu hoàn thành.' : 'Đã bỏ đánh dấu hoàn thành.'
+  })
+}
+
+function movePhase(phase: RoadmapPhase, offset: -1 | 1) {
+  return run(async () => {
+    const phases = [...props.phases]
+    const index = phases.findIndex(row => row.public_id === phase.public_id)
+    if (index < 0 || !phases[index + offset]) return
+    phases.splice(index, 1)
+    phases.splice(index + offset, 0, phase)
+    const ordered = await apiRequest<RoadmapPhase[]>(`${url.value}/reorder`, {
+      method: 'PATCH',
+      body: JSON.stringify({ items: phases.map((row, position) => ({ public_id: row.public_id, sort_order: position + 1 })) }),
+    })
+    emit('phasesChanged', ordered)
+    message.value = 'Đã cập nhật thứ tự lộ trình.'
   })
 }
 
@@ -174,15 +230,39 @@ function saveEvaluation(id: string) {
       <progress class="mt-2 w-full" max="100" :value="progress.progress_percent" aria-label="Tiến độ lộ trình">{{ progress.progress_percent }}%</progress>
     </div>
     <p v-if="!phases.length" class="rounded-xl border bg-white p-4 text-sm text-slate-600">Chưa có lộ trình học tập.</p>
-    <article v-for="phase in phases" :key="phase.public_id" class="space-y-3 rounded-xl border bg-white p-4">
+    <article v-for="(phase, index) in phases" :key="phase.public_id" class="space-y-3 rounded-xl border bg-white p-4">
       <header class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 class="font-bold">{{ phase.title }}</h3>
           <p v-if="phase.note" class="text-sm text-slate-600">{{ phase.note }}</p>
+          <p v-if="phase.expected_completion_date" class="text-sm text-slate-600">
+            Hạn dự kiến <time :datetime="phase.expected_completion_date">{{ phase.expected_completion_date.split('-').reverse().join('/') }}</time>
+          </p>
         </div>
         <span class="rounded bg-slate-100 px-2 py-1 text-xs">{{ phase.is_completed ? 'Hoàn thành' : 'Đang học' }}</span>
         <button v-if="staff" type="button" :class="button" :disabled="busy" @click="startItem(phase.public_id)">Thêm mục học</button>
       </header>
+      <div v-if="staff" class="flex flex-wrap gap-2">
+        <button type="button" :class="button" :disabled="busy" @click="startPhaseEdit(phase)">Sửa giai đoạn</button>
+        <button type="button" :class="button" :disabled="busy" @click="markPhase(phase)">{{ phase.is_completed ? 'Bỏ đánh dấu hoàn thành' : 'Đánh dấu hoàn thành' }}</button>
+        <button type="button" :class="button" :disabled="busy || index === 0" @click="movePhase(phase, -1)">Chuyển lên</button>
+        <button type="button" :class="button" :disabled="busy || index === phases.length - 1" @click="movePhase(phase, 1)">Chuyển xuống</button>
+      </div>
+      <form v-if="staff && editingPhase === phase.public_id" class="grid gap-2 rounded-lg border p-3 sm:grid-cols-2" @submit.prevent="editPhase">
+        <label class="block text-sm">Nội dung học
+          <input v-model="phaseDraft.title" :class="input" type="text" required minlength="2" maxlength="255" />
+        </label>
+        <label class="block text-sm">Ngày dự kiến hoàn thành
+          <input v-model="phaseDraft.expected_completion_date" :class="input" type="date" />
+        </label>
+        <label class="block text-sm sm:col-span-2">Ghi chú
+          <textarea v-model="phaseDraft.note" :class="input" maxlength="1000" />
+        </label>
+        <div class="flex flex-wrap gap-2 sm:col-span-2">
+          <button :class="button" :disabled="busy">Lưu giai đoạn</button>
+          <button type="button" :class="button" :disabled="busy" @click="editingPhase = ''">Hủy</button>
+        </div>
+      </form>
       <form v-if="staff && newItem.phase === phase.public_id" class="space-y-2 rounded-lg border p-3" @submit.prevent="saveItem">
         <label class="block text-sm">Tên mục <input id="roadmap-item-title" v-model="newItem.title" :class="input" type="text" required minlength="2" maxlength="255" /></label>
         <label class="block text-sm">Mô tả <textarea v-model="newItem.description" :class="input" maxlength="2000" /></label>

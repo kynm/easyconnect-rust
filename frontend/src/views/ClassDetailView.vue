@@ -2,22 +2,22 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
+import ClassAssignments from '../components/ClassAssignments.vue'
+import ClassFeed from '../components/ClassFeed.vue'
 import ClassGradebook from '../components/ClassGradebook.vue'
+import ClassMaterials from '../components/ClassMaterials.vue'
 import ClassRoadmap, { type RoadmapPhase } from '../components/ClassRoadmap.vue'
 import { useAuthStore } from '../stores/auth'
 import { apiRequest, type ClassItem } from '../services/api'
 
-interface FeedPost {
-  public_id: string
-  author_name: string
-  content: string
-  is_pinned: boolean
-}
-
 interface StudentComment {
   public_id: string
+  student_public_id: string
   student_name: string
+  period_type: string
   period_key: string
+  title: string | null
+  comment_date: string | null
   comment: string | null
   teacher_name: string
 }
@@ -54,12 +54,14 @@ const auth = useAuthStore()
 const classPublicId = String(route.params.publicId || '')
 
 const isTeacher = computed(() => auth.user?.active_workspace_role === 'teacher')
-const activeTab = ref<'feed' | 'lessons' | 'resources' | 'quizzes' | 'roadmap' | 'comments' | 'manage' | 'gradebook'>('feed')
+const activeTab = ref<'feed' | 'lessons' | 'resources' | 'assignments' | 'quizzes' | 'roadmap' | 'comments' | 'manage' | 'gradebook'>(
+  route.query.tab === 'assignments' ? 'assignments' : 'feed',
+)
 
 const classroom = ref<ClassItem | null>(null)
-const posts = ref<FeedPost[]>([])
 const phases = ref<RoadmapPhase[]>([])
-const materials = ref<{ lessons: any[]; resources: any[] }>({ lessons: [], resources: [] })
+const materialCounts = ref({ lessons: 0, resources: 0 })
+const assignmentCount = ref(0)
 const quizAssignments = ref<QuizAssignItem[]>([])
 const comments = ref<StudentComment[]>([])
 const members = ref<MemberItem[]>([])
@@ -69,9 +71,15 @@ const inviteMode = ref('REQUIRE_APPROVAL')
 const managing = ref(false)
 const memberNotice = ref('')
 
-const newPost = ref('')
-const posting = ref(false)
-const commentForm = ref({ student_public_id: '', comment: '', period_key: '2026-11' })
+const commentForm = ref({ student_public_id: '', comment: '', period_key: '', period_type: 'MONTHLY', comment_date: '', title: '' })
+const commentError = ref('')
+const commentNotice = ref('')
+const commentBusy = ref(false)
+const commentsLoading = ref(true)
+const periodLabels = {
+  WEEKLY: 'Hàng tuần', MONTHLY: 'Hàng tháng', MID_TERM: 'Giữa kỳ',
+  END_TERM: 'Cuối kỳ', SEMESTER: 'Học kỳ', CUSTOM: 'Tùy chọn',
+} as const
 const error = ref<string | null>(null)
 const loadError = ref('')
 const editDialog = ref<HTMLDialogElement>()
@@ -87,8 +95,9 @@ const canUpdate = computed(() => isTeacher.value && ['OWNER', 'TEACHER', 'ASSIST
 const sections = computed(() => ([
   { key: 'feed', title: 'Bảng tin' },
   { key: 'roadmap', title: 'Lộ trình học', count: phases.value.length },
-  { key: 'lessons', title: 'Bài giảng', count: materials.value.lessons.length },
-  { key: 'resources', title: 'Tài liệu', count: materials.value.resources.length },
+  { key: 'lessons', title: 'Bài giảng', count: materialCounts.value.lessons },
+  { key: 'resources', title: 'Tài liệu', count: materialCounts.value.resources },
+  { key: 'assignments', title: 'Bài tập', count: assignmentCount.value },
   { key: 'quizzes', title: 'Kiểm tra', count: quizAssignments.value.length },
   { key: 'manage', title: 'Thành viên', count: members.value.length, teacherOnly: true },
   { key: 'gradebook', title: 'Bảng điểm', teacherOnly: true },
@@ -149,18 +158,13 @@ async function loadAll() {
     loadError.value = err instanceof Error ? err.message : 'Không thể tải lớp học.'
     return
   }
-  const [f, r, m, qa, cmts] = await Promise.all([
-    apiRequest<FeedPost[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/feed`).catch(() => []),
+  const [r, qa] = await Promise.all([
     apiRequest<RoadmapPhase[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/roadmap`).catch(() => []),
-    apiRequest<{ lessons: any[]; resources: any[] }>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/materials`).catch(() => ({ lessons: [], resources: [] })),
     apiRequest<QuizAssignItem[]>(`/api/v1/quiz-assignments?class_public_id=${encodeURIComponent(classPublicId)}`).catch(() => []),
-    apiRequest<StudentComment[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/comments`).catch(() => [])
+    loadComments(),
   ])
-  posts.value = f
   phases.value = r
-  materials.value = m
   quizAssignments.value = qa
-  comments.value = cmts
 
   if (isTeacher.value) {
     const [mem, reqs, inv] = await Promise.all([
@@ -177,31 +181,50 @@ async function loadAll() {
 onMounted(loadAll)
 onUnmounted(() => clearTimeout(copyTimeout))
 
-async function submitPost() {
-  if (!newPost.value.trim()) return
-  posting.value = true
+async function loadComments() {
+  commentsLoading.value = true
+  commentError.value = ''
   try {
-    const created = await apiRequest<FeedPost>(
-      `/api/v1/classes/${encodeURIComponent(classPublicId)}/feed`,
-      { method: 'POST', body: JSON.stringify({ content: newPost.value }) }
-    )
-    posts.value.unshift(created)
-    newPost.value = ''
-  } catch (e: unknown) {
-    error.value = e instanceof Error ? e.message : 'Không đăng được bài.'
+    comments.value = await apiRequest<StudentComment[]>(`${classEndpoint}/comments`, { cache: 'no-store' })
+  } catch (cause) {
+    commentError.value = cause instanceof Error ? cause.message : 'Không thể tải nhận xét.'
   } finally {
-    posting.value = false
+    commentsLoading.value = false
   }
 }
 
+function editComment(row: StudentComment) {
+  commentError.value = ''
+  commentNotice.value = ''
+  commentForm.value = {
+    student_public_id: row.student_public_id,
+    period_key: row.period_key,
+    period_type: row.period_type,
+    title: row.title ?? '',
+    comment_date: row.comment_date ?? '',
+    comment: row.comment ?? '',
+  }
+  document.getElementById('class-comment-content')?.focus()
+}
+
 async function submitComment() {
-  if (!commentForm.value.student_public_id || !commentForm.value.comment.trim()) return
-  await apiRequest(`/api/v1/classes/${encodeURIComponent(classPublicId)}/comments`, {
-    method: 'POST',
-    body: JSON.stringify(commentForm.value)
-  })
-  commentForm.value.comment = ''
-  comments.value = await apiRequest<StudentComment[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/comments`)
+  if (!commentForm.value.student_public_id || !commentForm.value.comment.trim() || commentBusy.value) return
+  commentBusy.value = true
+  commentError.value = ''
+  commentNotice.value = ''
+  try {
+    await apiRequest(`${classEndpoint}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ ...commentForm.value, comment_date: commentForm.value.comment_date || null }),
+    })
+    commentNotice.value = 'Đã lưu nhận xét.'
+    commentForm.value.comment = ''
+    await loadComments()
+  } catch (cause) {
+    commentError.value = cause instanceof Error ? cause.message : 'Không thể lưu nhận xét.'
+  } finally {
+    commentBusy.value = false
+  }
 }
 
 async function regenInvite() {
@@ -352,55 +375,16 @@ async function removeMember(member: MemberItem) {
         </form>
       </dialog>
 
-      <!-- Feed -->
-      <section v-if="activeTab === 'feed'" class="space-y-4">
-        <form class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm" @submit.prevent="submitPost">
-          <textarea v-model="newPost" rows="3" aria-label="Nội dung bảng tin" placeholder="Đăng thông báo hoặc trao đổi với lớp..." class="w-full rounded-xl border border-slate-300 p-3 text-sm" />
-          <div class="mt-2 flex justify-end">
-            <button type="submit" :disabled="posting" class="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700">
-              {{ posting ? 'Đang đăng...' : 'Đăng bài' }}
-            </button>
-          </div>
-        </form>
-        <article v-for="p in posts" :key="p.public_id" class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div class="flex items-center justify-between text-xs text-slate-500">
-            <strong class="text-slate-900">{{ p.author_name }}</strong>
-            <span v-if="p.is_pinned" class="rounded bg-amber-100 px-2 py-0.5 text-amber-700">Đã ghim</span>
-          </div>
-          <p class="mt-2 whitespace-pre-wrap text-sm text-slate-700">{{ p.content }}</p>
-        </article>
-      </section>
+      <ClassFeed v-show="activeTab === 'feed'" :endpoint="classEndpoint + '/feed'" />
 
-      <!-- Materials -->
-      <section v-else-if="activeTab === 'lessons' || activeTab === 'resources'">
-        <div v-if="activeTab === 'lessons'" class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 class="mb-3 text-base font-bold text-slate-900">Bài giảng đã xuất bản</h2>
-          <div v-if="materials.lessons.length === 0" class="text-sm text-slate-500">Chưa có bài giảng nào.</div>
-          <ul v-else class="space-y-2">
-            <li v-for="l in materials.lessons" :key="l.public_id" class="rounded-xl border border-slate-100 p-3">
-              <p class="font-semibold text-slate-900">{{ l.title }}</p>
-              <p class="text-xs text-slate-500">{{ l.topic || l.lesson_type }}</p>
-            </li>
-          </ul>
-        </div>
-        <div v-else class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 class="mb-3 text-base font-bold text-slate-900">Tài liệu đính kèm</h2>
-          <div v-if="materials.resources.length === 0" class="text-sm text-slate-500">Chưa có tài liệu nào.</div>
-          <ul v-else class="space-y-2">
-            <li v-for="r in materials.resources" :key="r.public_id" class="flex items-center justify-between rounded-xl border border-slate-100 p-3">
-              <div>
-                <p class="font-semibold text-slate-900">{{ r.title }}</p>
-                <p class="text-xs text-slate-500">{{ r.file_name }}</p>
-              </div>
-              <a v-if="r.file_public_id" :href="`/api/v1/files/${r.file_public_id}/download`" class="rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">
-                Tải xuống
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+      <ClassMaterials v-show="activeTab === 'lessons' || activeTab === 'resources'" :endpoint="classEndpoint"
+        :mode="activeTab === 'resources' ? 'resources' : 'lessons'" :staff="canUpdate"
+        :visible="activeTab === 'lessons' || activeTab === 'resources'"
+        @counts="(lessons, resources) => materialCounts = { lessons, resources }" />
+      <ClassAssignments v-show="activeTab === 'assignments'" :class-id="classPublicId" :teacher="isTeacher"
+        @count="assignmentCount = $event" />
 
-      <ClassGradebook v-else-if="activeTab === 'gradebook' && isTeacher" :class-id="classPublicId" />
+      <ClassGradebook v-if="activeTab === 'gradebook' && isTeacher" :class-id="classPublicId" />
 
       <!-- Quizzes -->
       <section v-else-if="activeTab === 'quizzes'" class="space-y-3">
@@ -427,23 +411,47 @@ async function removeMember(member: MemberItem) {
 
       <!-- Roadmap -->
       <ClassRoadmap v-else-if="activeTab === 'roadmap'" :endpoint="classEndpoint" :phases="phases"
-        :staff="canUpdate" :roster="members" @phase-created="phase => phases.push(phase)" />
+        :staff="canUpdate" :roster="members" @phases-changed="phases = $event" />
 
       <!-- Comments -->
       <section v-else-if="activeTab === 'comments'" class="space-y-4">
-        <form v-if="isTeacher" class="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-3" @submit.prevent="submitComment">
-          <select v-model="commentForm.student_public_id" required class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm">
-            <option value="">Chọn học sinh...</option>
-            <option v-for="m in members.filter((x) => x.role === 'STUDENT')" :key="m.user_public_id" :value="m.user_public_id">{{ m.name }}</option>
-          </select>
-          <input v-model="commentForm.period_key" type="text" placeholder="Kỳ (VD: 2026-11)" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
-          <button type="submit" class="min-h-[44px] rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white">Gửi nhận xét</button>
-          <textarea v-model="commentForm.comment" rows="2" required placeholder="Nội dung nhận xét tiến độ học sinh..." class="sm:col-span-3 rounded-xl border border-slate-300 p-3 text-sm" />
+        <form v-if="canUpdate" class="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-2" @submit.prevent="submitComment">
+          <h2 class="font-bold sm:col-span-2">Nhận xét học sinh</h2>
+          <label class="grid gap-1 text-sm">Học sinh
+            <select v-model="commentForm.student_public_id" required class="min-h-[44px] min-w-0 rounded-xl border border-slate-300 px-3 text-sm">
+              <option value="">Chọn học sinh</option>
+              <option v-for="m in members.filter(x => x.role === 'STUDENT' && x.status === 'ACTIVE')" :key="m.user_public_id" :value="m.user_public_id">{{ m.name }}</option>
+            </select>
+          </label>
+          <label class="grid gap-1 text-sm">Loại nhận xét
+            <select v-model="commentForm.period_type" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm">
+              <option v-for="(label, period) in periodLabels" :key="period" :value="period">{{ label }}</option>
+            </select>
+          </label>
+          <label class="grid gap-1 text-sm">Kỳ nhận xét
+            <input v-model="commentForm.period_key" type="text" maxlength="100" :required="commentForm.period_type !== 'MONTHLY'" placeholder="Mặc định là tháng hiện tại" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
+          </label>
+          <label class="grid gap-1 text-sm">Ngày nhận xét
+            <input v-model="commentForm.comment_date" type="date" class="min-h-[44px] min-w-0 rounded-xl border border-slate-300 px-3 text-sm" />
+          </label>
+          <label class="grid gap-1 text-sm sm:col-span-2">Tiêu đề
+            <input v-model="commentForm.title" maxlength="200" class="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm" />
+          </label>
+          <label class="grid gap-1 text-sm sm:col-span-2">Nội dung nhận xét
+            <textarea id="class-comment-content" v-model="commentForm.comment" rows="3" required maxlength="10000" class="rounded-xl border border-slate-300 p-3 text-sm" />
+          </label>
+          <button type="submit" :disabled="commentBusy" class="min-h-[44px] rounded-xl bg-blue-700 px-4 text-sm font-semibold text-white disabled:opacity-60">Lưu nhận xét</button>
         </form>
 
+        <p v-if="commentNotice" role="status" class="text-sm text-emerald-800">{{ commentNotice }}</p>
+        <p v-if="commentError" role="alert" class="text-sm text-red-700">{{ commentError }}</p>
+        <p v-else-if="commentsLoading" role="status" class="text-sm text-slate-600">Đang tải nhận xét…</p>
+        <p v-else-if="!comments.length" class="text-sm text-slate-600">Chưa có nhận xét.</p>
         <div v-for="c in comments" :key="c.public_id" class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <p class="text-sm font-bold text-slate-900">{{ c.student_name }} <span class="font-normal text-slate-500">· Kỳ {{ c.period_key }}</span></p>
-          <p class="mt-1 text-sm text-slate-700">{{ c.comment }}</p>
+          <p class="text-sm font-bold text-slate-900">{{ c.student_name }} <span class="font-normal text-slate-500">· {{ c.title || c.period_key }}</span></p>
+          <p class="mt-1 whitespace-pre-wrap break-words text-sm text-slate-700">{{ c.comment }}</p>
+          <button v-if="canUpdate && members.some(member => member.user_public_id === c.student_public_id && member.status === 'ACTIVE')"
+            type="button" class="min-h-[44px] text-sm font-semibold text-blue-700" @click="editComment(c)">Sửa nhận xét</button>
         </div>
       </section>
 

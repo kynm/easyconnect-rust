@@ -4,7 +4,7 @@ use crate::modules::auth::AuthContext;
 use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::header::CACHE_CONTROL;
 use axum::response::IntoResponse;
 use chrono::{DateTime, Utc};
@@ -262,8 +262,13 @@ pub(super) struct StudentAssignment {
 pub(super) async fn list_student_assignments(
     State(state): State<AppState>,
     auth: AuthContext,
+    Query(filter): Query<AssignmentFilter>,
 ) -> AppResult<impl IntoResponse> {
     auth.require_role("student")?;
+    let class = filter.class_public_id.as_deref();
+    if class.is_some_and(|id| !is_valid_public_id(id)) {
+        return Err(AppError::NotFound("Không tìm thấy lớp học.".into()));
+    }
     let rows = sqlx::query_as::<_, StudentAssignment>(
         "SELECT ap.public_id, c.name AS class_name, a.title, a.description, a.instructions,
                 a.type AS assignment_type, a.submission_type, a.max_score,
@@ -289,11 +294,93 @@ pub(super) async fn list_student_assignments(
          WHERE (ap.status = 'PUBLISHED' OR (ap.status = 'CLOSED' AND a.type = 'ESSAY'))
            AND (ap.assignment_scope IS NULL OR ap.assignment_scope = 'all'
                 OR (ap.assignment_scope = 'selected' AND aps.id IS NOT NULL))
+           AND (? IS NULL OR c.public_id = ?)
          ORDER BY ap.created_at DESC, ap.public_id DESC",
     )
     .bind(auth.user_id)
+    .bind(class)
+    .bind(class)
     .fetch_all(&state.db)
     .await?;
+    Ok((
+        [(CACHE_CONTROL, "private, no-store")],
+        Json(ApiResponse::ok(rows)),
+    ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct AssignmentFilter {
+    class_public_id: Option<String>,
+}
+
+#[derive(Serialize, FromRow)]
+struct ClassHomework {
+    public_id: String,
+    assignment_public_id: String,
+    class_name: String,
+    title: String,
+    description: Option<String>,
+    max_score: Decimal,
+    submission_type: String,
+    assignment_scope: String,
+    status: String,
+    due_at: Option<DateTime<Utc>>,
+    can_manage: bool,
+    target_count: i64,
+    submitted_count: i64,
+    graded_count: i64,
+    late_count: i64,
+}
+
+pub(super) async fn list_class_homework(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&class) {
+        return Err(AppError::NotFound("Không tìm thấy lớp học.".into()));
+    }
+    let class_id: u64 = sqlx::query_scalar(
+        "SELECT c.id FROM classes c WHERE c.public_id = ? AND (c.workspace_id IS NULL OR c.workspace_id = ?)
+         AND (c.owner_teacher_id = ? OR EXISTS (
+           SELECT 1 FROM class_members m WHERE m.class_id = c.id AND m.user_id = ?
+             AND m.status = 'ACTIVE' AND m.role IN ('OWNER','TEACHER','ASSISTANT')
+         ))",
+    ).bind(&class).bind(auth.active_workspace_id).bind(auth.user_id).bind(auth.user_id)
+     .fetch_optional(&state.db).await?
+     .ok_or_else(|| AppError::Forbidden("Bạn không có quyền xem bài tập của lớp này.".into()))?;
+    let rows = sqlx::query_as::<_, ClassHomework>(
+        "WITH publications AS (
+            SELECT ap.id, ap.public_id, ap.assignment_id, ap.assignment_scope, ap.status, ap.due_at, ap.created_at
+            FROM assignment_publications ap WHERE ap.class_id = ?
+         ), submission_counts AS (
+            SELECT s.assignment_publication_id, COUNT(*) AS submitted_count,
+                   COUNT(CASE WHEN s.status = 'GRADED' THEN 1 END) AS graded_count,
+                   COUNT(CASE WHEN s.status = 'LATE' THEN 1 END) AS late_count
+            FROM submissions s JOIN publications ap ON s.assignment_publication_id = ap.id
+            WHERE s.deleted_at IS NULL GROUP BY s.assignment_publication_id
+         ), target_counts AS (
+            SELECT aps.assignment_publication_id, COUNT(*) AS target_count
+            FROM assignment_publication_students aps JOIN publications ap ON aps.assignment_publication_id = ap.id
+            GROUP BY aps.assignment_publication_id
+         )
+         SELECT ap.public_id, a.public_id AS assignment_public_id, c.name AS class_name,
+                a.title, a.description, a.max_score, a.submission_type, COALESCE(ap.assignment_scope, 'all') AS assignment_scope, ap.status, ap.due_at,
+                (a.owner_teacher_id = ? AND (a.workspace_id IS NULL OR a.workspace_id <=> ?)) AS can_manage,
+                CASE WHEN ap.assignment_scope = 'selected' THEN COALESCE(t.target_count, 0)
+                     ELSE (SELECT COUNT(*) FROM class_members m WHERE m.class_id = c.id
+                           AND m.status = 'ACTIVE' AND m.role = 'STUDENT') END AS target_count,
+                COALESCE(s.submitted_count, 0) AS submitted_count, COALESCE(s.graded_count, 0) AS graded_count,
+                COALESCE(s.late_count, 0) AS late_count
+         FROM publications ap JOIN assignments a ON a.id = ap.assignment_id
+         JOIN classes c ON c.id = ?
+         LEFT JOIN submission_counts s ON s.assignment_publication_id = ap.id
+         LEFT JOIN target_counts t ON t.assignment_publication_id = ap.id
+         WHERE a.type = 'HOMEWORK'
+         ORDER BY ap.created_at DESC, ap.public_id DESC",
+    ).bind(class_id).bind(auth.user_id).bind(auth.active_workspace_id).bind(class_id)
+     .fetch_all(&state.db).await?;
     Ok((
         [(CACHE_CONTROL, "private, no-store")],
         Json(ApiResponse::ok(rows)),

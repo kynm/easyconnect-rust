@@ -48,6 +48,10 @@ pub fn router() -> Router<AppState> {
             get(publications::list_student_assignments),
         )
         .route(
+            "/api/v1/classes/{class}/assignments",
+            get(publications::list_class_homework),
+        )
+        .route(
             "/api/v1/assignment-publications/{public_id}/submissions",
             get(publications::list_submissions),
         )

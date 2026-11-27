@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
+import type { ClassHomework } from '../components/ClassAssignments.vue'
 import { apiRequest, type ClassItem } from '../services/api'
 
 interface Assignment {
@@ -10,6 +12,7 @@ interface Assignment {
   max_score: string
   submission_type: string
   assignment_type: string
+  can_manage?: boolean
 }
 
 interface Publication {
@@ -37,6 +40,8 @@ interface Submission {
 }
 
 const assignments = ref<Assignment[]>([])
+const route = useRoute()
+const classId = typeof route.query.class === 'string' ? route.query.class : ''
 const classes = ref<ClassItem[]>([])
 const form = ref({ title: '', topic: '', max_score: '10.00', description: '', submission_type: 'BOTH' })
 const error = ref<string | null>(null)
@@ -71,6 +76,22 @@ onMounted(async () => {
   try {
     const [, owned] = await Promise.all([load(), apiRequest<ClassItem[]>('/api/v1/classes')])
     classes.value = owned.filter((item) => item.status === 'ACTIVE' && item.member_role === 'OWNER')
+    if (classId && typeof route.query.publication === 'string') {
+      const rows = await apiRequest<ClassHomework[]>(`/api/v1/classes/${encodeURIComponent(classId)}/assignments`)
+      const item = rows.find(row => row.public_id === route.query.publication)
+      if (item) {
+        const owned = assignments.value.find(row => row.public_id === item.assignment_public_id)
+        if (!owned) assignments.value.unshift({ ...item, public_id: item.assignment_public_id, assignment_type: 'HOMEWORK' })
+        activeAssignment.value = item.assignment_public_id
+        publications.value = [item]
+        await showSubmissions(item.public_id)
+        loading.value = false
+        await nextTick()
+        document.getElementById(`assignment-${item.assignment_public_id}`)?.focus()
+      } else {
+        error.value = 'Không tìm thấy bài tập đã giao trong lớp.'
+      }
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Không thể tải danh sách bài tập.'
   } finally {
@@ -161,7 +182,10 @@ async function removeAssignment(pub: string) {
 function openPublish(assignment: Assignment) {
   publishing.value = assignment
   publishError.value = ''
-  delivery.value = { class_public_id: '', due_at: '', allow_late: true, allow_resubmit: true, assignment_scope: 'all', student_public_ids: [] }
+  delivery.value = {
+    class_public_id: classes.value.some(item => item.public_id === classId) ? classId : '',
+    due_at: '', allow_late: true, allow_resubmit: true, assignment_scope: 'all', student_public_ids: [],
+  }
   publishDialog.value?.showModal()
 }
 
@@ -270,13 +294,13 @@ async function saveGrade() {
       <p v-if="loading" role="status">Đang tải bài tập…</p>
       <p v-else-if="!assignments.length && !error">Chưa có bài tập nào.</p>
       <div v-else class="space-y-4">
-        <article v-for="a in assignments" :key="a.public_id" class="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <article v-for="a in assignments" :id="`assignment-${a.public_id}`" :key="a.public_id" tabindex="-1" class="scroll-mt-20 space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div>
             <h2 class="font-bold text-slate-900">{{ a.title }}</h2>
             <p class="mt-1 text-xs text-slate-500">Điểm tối đa: {{ a.max_score }} · {{ a.submission_type }}</p>
             <p v-if="a.description" class="mt-2 text-xs text-slate-600">{{ a.description }}</p>
           </div>
-          <div class="flex flex-wrap gap-2">
+          <div v-if="a.can_manage !== false" class="flex flex-wrap gap-2">
             <button type="button" class="min-h-[44px] rounded-lg bg-blue-50 px-3 text-sm font-semibold text-blue-700" @click="openPublish(a)">Giao cho Lớp →</button>
             <button type="button" class="min-h-[44px] rounded-lg border px-3 text-sm" @click="startEdit(a)">Sửa bài tập</button>
             <button type="button" class="min-h-[44px] rounded-lg border px-3 text-sm" @click="showPublications(a.public_id)">Lớp đã giao và bài nộp</button>

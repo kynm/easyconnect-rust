@@ -7,8 +7,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Multipart, Path, State};
 use axum::http::header::{
-    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
-    RANGE,
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
+    CONTENT_SECURITY_POLICY, CONTENT_TYPE, RANGE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
@@ -34,11 +34,11 @@ pub fn storage_router() -> Router<AppState> {
         )
         .route(
             "/api/v1/classes/{class_public_id}/lessons/{lesson_pub}/publish",
-            post(publish_lesson),
+            post(publish_lesson).delete(unpublish_lesson),
         )
         .route(
             "/api/v1/classes/{class_public_id}/resources/{res_pub}/publish",
-            post(publish_resource),
+            post(publish_resource).delete(unpublish_resource),
         )
         .route("/api/v1/files", get(list_teacher_files))
         .route("/api/v1/files/upload", post(upload_teacher_file))
@@ -199,20 +199,23 @@ pub async fn create_resource(
 
 async fn ensure_class_teacher(
     db: &sqlx::MySqlPool,
-    user_id: u64,
+    auth: &AuthContext,
     class_public_id: &str,
 ) -> AppResult<u64> {
+    auth.require_role("teacher")?;
     if !is_valid_public_id(class_public_id) {
         return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
     }
     sqlx::query_scalar::<_, u64>(
         "SELECT c.id FROM classes c
          LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
-         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL) LIMIT 1",
+         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
+           AND (c.workspace_id IS NULL OR c.workspace_id = ?) LIMIT 1",
     )
-    .bind(user_id)
+    .bind(auth.user_id)
     .bind(class_public_id)
-    .bind(user_id)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(db)
     .await?
     .ok_or_else(|| AppError::Forbidden("Bạn không có quyền quản trị lớp học này.".to_string()))
@@ -223,16 +226,17 @@ pub async fn publish_lesson(
     auth: AuthContext,
     Path((class_public_id, lesson_pub)): Path<(String, String)>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_class_teacher(&state.db, auth.user_id, &class_public_id).await?;
+    let class_id = ensure_class_teacher(&state.db, &auth, &class_public_id).await?;
     if !is_valid_public_id(&lesson_pub) {
         return Err(AppError::NotFound("Không tìm thấy bài giảng.".to_string()));
     }
     let lesson_id: u64 = sqlx::query_scalar(
-        "SELECT id FROM lessons WHERE public_id = ? AND owner_teacher_id = ? AND deleted_at IS NULL LIMIT 1",
+        "SELECT id FROM lessons WHERE public_id = ? AND owner_teacher_id = ? AND deleted_at IS NULL
+         AND (workspace_id IS NULL OR workspace_id = ?) LIMIT 1",
     )
     .bind(&lesson_pub)
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy bài giảng.".to_string()))?;
@@ -255,16 +259,17 @@ pub async fn publish_resource(
     auth: AuthContext,
     Path((class_public_id, res_pub)): Path<(String, String)>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_class_teacher(&state.db, auth.user_id, &class_public_id).await?;
+    let class_id = ensure_class_teacher(&state.db, &auth, &class_public_id).await?;
     if !is_valid_public_id(&res_pub) {
         return Err(AppError::NotFound("Không tìm thấy tài liệu.".to_string()));
     }
     let res_id: u64 = sqlx::query_scalar(
-        "SELECT id FROM resources WHERE public_id = ? AND owner_teacher_id = ? AND deleted_at IS NULL LIMIT 1",
+        "SELECT id FROM resources WHERE public_id = ? AND owner_teacher_id = ? AND deleted_at IS NULL
+         AND (workspace_id IS NULL OR workspace_id = ?) LIMIT 1",
     )
     .bind(&res_pub)
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy tài liệu.".to_string()))?;
@@ -280,6 +285,56 @@ pub async fn publish_resource(
     .await?;
 
     Ok(Json(ApiResponse::ok(json!({ "published": true }))))
+}
+
+async fn unpublish_lesson(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, lesson)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<()>>> {
+    unpublish(
+        &state,
+        &auth,
+        &class,
+        &lesson,
+        "DELETE link FROM class_lesson_publications link JOIN lessons l ON l.id = link.lesson_id
+         WHERE link.class_id = ? AND l.public_id = ?",
+    )
+    .await
+}
+
+async fn unpublish_resource(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, resource)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<()>>> {
+    unpublish(&state, &auth, &class, &resource,
+        "DELETE link FROM class_resource_publications link JOIN resources r ON r.id = link.resource_id
+         WHERE link.class_id = ? AND r.public_id = ?"
+    ).await
+}
+
+async fn unpublish(
+    state: &AppState,
+    auth: &AuthContext,
+    class: &str,
+    public_id: &str,
+    query: &'static str,
+) -> AppResult<Json<ApiResponse<()>>> {
+    let class_id = ensure_class_teacher(&state.db, auth, class).await?;
+    let not_found = || AppError::NotFound("Không tìm thấy học liệu trong lớp.".into());
+    if !is_valid_public_id(public_id) {
+        return Err(not_found());
+    }
+    let result = sqlx::query(query)
+        .bind(class_id)
+        .bind(public_id)
+        .execute(&state.db)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(not_found());
+    }
+    Ok(Json(ApiResponse::ok(())))
 }
 
 pub async fn list_class_materials(
@@ -591,6 +646,16 @@ pub async fn download_file(
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     let disp_hdr = HeaderValue::from_str(&format!("inline; filename=\"{safe_filename}\""))
         .unwrap_or_else(|_| HeaderValue::from_static("inline"));
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(CONTENT_TYPE, content_type_hdr);
+    resp_headers.insert(CONTENT_DISPOSITION, disp_hdr);
+    resp_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    resp_headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    resp_headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    resp_headers.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
 
     if let Some(range_val) = headers.get(RANGE).and_then(|v| v.to_str().ok())
         && let Some((start, end)) = parse_http_range(range_val, total_len)
@@ -604,10 +669,6 @@ pub async fn download_file(
             .await
             .map_err(|e| AppError::Internal(anyhow::anyhow!("Read range error: {e}")))?;
 
-        let mut resp_headers = HeaderMap::new();
-        resp_headers.insert(CONTENT_TYPE, content_type_hdr);
-        resp_headers.insert(CONTENT_DISPOSITION, disp_hdr);
-        resp_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
         if let Ok(v) = HeaderValue::from_str(&chunk_len.to_string()) {
             resp_headers.insert(CONTENT_LENGTH, v);
         }
@@ -620,14 +681,6 @@ pub async fn download_file(
     let bytes = fs::read(&full_path)
         .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!("Read file error: {e}")))?;
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(CONTENT_TYPE, content_type_hdr);
-    resp_headers.insert(CONTENT_DISPOSITION, disp_hdr);
-    resp_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    resp_headers.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=300"),
-    );
     if let Ok(v) = HeaderValue::from_str(&bytes.len().to_string()) {
         resp_headers.insert(CONTENT_LENGTH, v);
     }

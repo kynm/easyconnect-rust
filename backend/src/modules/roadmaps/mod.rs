@@ -13,10 +13,13 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 use validator::Validate;
 
+mod gradebook;
+mod phases;
 mod sub_items;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(phases::router())
         .merge(sub_items::router())
         .route("/api/v1/schedules", get(student_weekly_schedules))
         .route(
@@ -34,6 +37,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/classes/{class_public_id}/gradebook",
             get(class_gradebook),
+        )
+        .route(
+            "/api/v1/classes/{class_public_id}/gradebook/details",
+            get(gradebook::details),
         )
 }
 
@@ -165,12 +172,13 @@ pub async fn create_roadmap_phase(
         .validate()
         .map_err(|e| AppError::Validation(e.to_string()))?;
 
-    let class_id = require_class_staff(&state, &auth, &class_public_id).await?;
+    let mut tx = state.db.begin().await?;
+    let class_id = phases::lock_staff_class(&mut tx, &auth, &class_public_id).await?;
     let next_order: i32 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM class_roadmaps WHERE class_id = ?",
     )
     .bind(class_id)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
     let public_id = new_public_id();
@@ -185,8 +193,9 @@ pub async fn create_roadmap_phase(
     .bind(next_order)
     .bind(payload.note.as_deref())
     .bind(auth.user_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     Ok(Json(ApiResponse::ok(RoadmapPhaseDto {
         public_id,
