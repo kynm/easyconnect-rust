@@ -6,7 +6,6 @@ import OnboardingView from '../views/OnboardingView.vue'
 import AccountSecurityView from '../views/AccountSecurityView.vue'
 import RecoverAccountView from '../views/RecoverAccountView.vue'
 import DashboardView from '../views/DashboardView.vue'
-import ClassDetailView from '../views/ClassDetailView.vue'
 import JoinClassView from '../views/JoinClassView.vue'
 import StudentAssignmentsView from '../views/StudentAssignmentsView.vue'
 import StudentAccountView from '../views/StudentAccountView.vue'
@@ -65,7 +64,7 @@ export const router = createRouter({
     // Teacher Portal
     { path: '/teacher/dashboard', name: 'teacher-dashboard', component: DashboardView },
     { path: '/teacher/classes', name: 'teacher-classes', component: TeacherClassesView },
-    { path: '/teacher/classes/:publicId', name: 'teacher-class-detail', component: ClassDetailView },
+    { path: '/teacher/classes/:publicId', name: 'teacher-class-detail', component: () => import('../views/ClassDetailView.vue') },
     { path: '/teacher/content', name: 'teacher-content', component: TeacherContentView },
     { path: '/teacher/assignments', name: 'teacher-assignments', component: TeacherAssignmentsView },
     { path: '/teacher/essay-assessments', name: 'teacher-essay-assessments', component: () => import('../views/TeacherEssaysView.vue') },
@@ -84,7 +83,7 @@ export const router = createRouter({
     { path: '/student/assignments', name: 'student-assignments', component: StudentAssignmentsView },
     { path: '/student/account', name: 'student-account', component: StudentAccountView },
     { path: '/student/attempts/:publicId/review', name: 'student-attempt-review', component: StudentAttemptReviewView },
-    { path: '/student/classes/:publicId', name: 'student-class-detail', component: ClassDetailView },
+    { path: '/student/classes/:publicId', name: 'student-class-detail', component: () => import('../views/ClassDetailView.vue') },
     { path: '/student/quiz/:publicId', name: 'student-quiz', component: QuizPlayerView },
 
     // Admin Portal

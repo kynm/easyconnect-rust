@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { apiRequest, apiResponse } from '../services/api'
+import { apiRequest, apiResponse, apiUpload } from '../services/api'
+
+interface FeedAttachment {
+  public_id: string
+  name: string
+  mime: string
+  size: number
+}
 
 interface FeedPost {
   public_id: string
@@ -14,6 +21,7 @@ interface FeedPost {
   can_delete: boolean
   can_pin: boolean
   can_hide: boolean
+  attachments: FeedAttachment[]
 }
 
 interface FeedMeta {
@@ -34,6 +42,8 @@ const readError = ref('')
 const writeError = ref('')
 const notice = ref('')
 const draft = ref('')
+const files = ref<File[]>([])
+const fileInput = ref<HTMLInputElement>()
 const menuPost = ref('')
 const editingPost = ref('')
 const editedText = ref('')
@@ -75,7 +85,8 @@ async function save(
   writeError.value = ''
   notice.value = ''
   try {
-    await apiRequest(url, { method, body: JSON.stringify(payload) })
+    if (payload instanceof FormData) await apiUpload(url, payload)
+    else await apiRequest(url, { method, body: JSON.stringify(payload) })
     notice.value = success
     onSuccess?.()
     await load(method === 'POST' ? 1 : undefined)
@@ -88,6 +99,39 @@ async function save(
 
 function postUrl(post: FeedPost) {
   return `${props.endpoint}/${encodeURIComponent(post.public_id)}`
+}
+
+function selectFiles(event: Event) {
+  const selected = Array.from((event.target as HTMLInputElement).files ?? [])
+  if (selected.length + files.value.length > 5 || selected.some(file => file.size > 50 * 1024 * 1024)) {
+    writeError.value = 'Mỗi bài có tối đa 5 tệp, 50 MiB mỗi tệp.'
+  } else {
+    files.value.push(...selected)
+    writeError.value = ''
+  }
+  if (fileInput.value) fileInput.value.value = ''
+}
+
+function publish() {
+  if (!validContent(draft.value)) return
+  let payload: object = { content: draft.value }
+  if (files.value.length) {
+    const body = new FormData()
+    body.append('content', draft.value)
+    for (const file of files.value) body.append('attachments[]', file)
+    payload = body
+  }
+  return save(props.endpoint, 'POST', payload, 'Đã đăng bài.', () => {
+    draft.value = ''
+    files.value = []
+  })
+}
+
+const rasterTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+
+function attachmentUrl(post: FeedPost, file: FeedAttachment, action: 'view' | 'download') {
+  const classroom = props.endpoint.slice(0, -'/feed'.length)
+  return `${classroom}/posts/${encodeURIComponent(post.public_id)}/attachments/${encodeURIComponent(file.public_id)}/${action}`
 }
 </script>
 
@@ -107,8 +151,22 @@ function postUrl(post: FeedPost) {
           {{ meta.allow_student_posts ? 'Học sinh được đăng bài' : 'Học sinh không được đăng bài' }}
         </button>
       </div>
-      <form v-if="meta.can_post" @submit.prevent="validContent(draft) && save(endpoint, 'POST', { content: draft }, 'Đã đăng bài.', () => { draft = '' })">
+      <form v-if="meta.can_post" @submit.prevent="publish">
         <textarea v-model="draft" rows="3" maxlength="3000" aria-label="Nội dung bảng tin" placeholder="Đăng thông báo hoặc trao đổi với lớp..." class="w-full rounded-xl border border-slate-300 p-3 text-sm" />
+        <label class="mt-2 block rounded-xl border border-dashed border-slate-300 p-3 text-sm font-semibold">
+          Đính kèm tệp, ảnh, video hoặc âm thanh
+          <input ref="fileInput" type="file" multiple class="mt-1 block w-full text-sm" :disabled="saving || files.length >= 5"
+            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.jpg,.jpeg,.png,.webp,.gif,.mp3,.wav,.ogg,.m4a,.aac,.caf,.aif,.aiff,.mp4,.webm,.mov,.m4v,.zip,.rar,.7z"
+            @change="selectFiles">
+          <span class="mt-1 block text-xs font-normal text-slate-600">Tối đa 5 tệp · 50 MiB/tệp</span>
+        </label>
+        <ul v-if="files.length" class="mt-2 space-y-1">
+          <li v-for="(file, index) in files" :key="`${file.name}-${index}`" class="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 text-sm">
+            <span class="min-w-0 break-words">{{ file.name }}</span>
+            <button type="button" class="min-h-[44px] shrink-0 px-2 font-semibold text-red-700" :aria-label="`Bỏ ${file.name}`"
+              :disabled="saving" @click="files.splice(index, 1)">Bỏ</button>
+          </li>
+        </ul>
         <div class="mt-2 flex justify-end">
           <button type="submit" :disabled="saving || loading || !validContent(draft)" class="min-h-[44px] rounded-xl bg-blue-700 px-5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
             Đăng bài
@@ -169,6 +227,19 @@ function postUrl(post: FeedPost) {
         <p class="whitespace-pre-wrap break-words">{{ post.content }}</p>
       </details>
       <p v-else class="mt-2 whitespace-pre-wrap break-words text-sm text-slate-700">{{ post.content }}</p>
+      <ul v-if="post.attachments?.length" class="mt-3 grid gap-3 sm:grid-cols-2" aria-label="Tệp đính kèm">
+        <li v-for="file in post.attachments" :key="file.public_id" class="min-w-0 space-y-1 rounded-xl border border-slate-200 p-2.5">
+          <img v-if="rasterTypes.has(file.mime)" :src="attachmentUrl(post, file, 'view')" :alt="file.name" loading="lazy" class="max-h-64 w-full rounded-lg object-contain">
+          <video v-else-if="file.mime.startsWith('video/')" :src="attachmentUrl(post, file, 'view')" :aria-label="file.name" controls preload="none" class="w-full rounded-lg"></video>
+          <audio v-else-if="file.mime.startsWith('audio/')" :src="attachmentUrl(post, file, 'view')" :aria-label="file.name" controls preload="none" class="max-w-full"></audio>
+          <p class="break-words text-sm font-semibold">{{ file.name }}</p>
+          <p class="text-xs text-slate-600">{{ (file.size / 1024).toFixed(1) }} KiB</p>
+          <div class="flex flex-wrap gap-3">
+            <a v-if="rasterTypes.has(file.mime) || file.mime === 'application/pdf'" :href="attachmentUrl(post, file, 'view')" target="_blank" rel="noopener" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Xem đầy đủ</a>
+            <a :href="attachmentUrl(post, file, 'download')" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Tải xuống</a>
+          </div>
+        </li>
+      </ul>
     </article>
     <nav v-if="meta && meta.last_page > 1" class="flex flex-wrap items-center justify-center gap-3 text-sm" aria-label="Trang bảng tin">
       <button type="button" class="min-h-[44px] px-3 text-blue-700 disabled:text-slate-500" :disabled="loading || saving || meta.current_page <= 1" @click="load(meta.current_page - 1)">Trang trước</button>

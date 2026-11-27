@@ -197,7 +197,7 @@ fn validate_zip(data: &[u8], root: Option<&str>) -> AppResult<()> {
     Ok(())
 }
 
-pub(super) async fn scan_clamav(addr: &str, data: &[u8]) -> AppResult<()> {
+pub(crate) async fn scan_clamav(addr: &str, data: &[u8]) -> AppResult<()> {
     let scan = async {
         let mut stream = tokio::net::TcpStream::connect(addr).await?;
         stream.write_all(b"zINSTREAM\0").await?;

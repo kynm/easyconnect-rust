@@ -401,26 +401,7 @@ pub async fn list_members(
     auth: AuthContext,
     Path(public_id): Path<String>,
 ) -> AppResult<Json<ApiResponse<Vec<ClassMemberDto>>>> {
-    if !is_valid_public_id(&public_id) {
-        return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
-    }
-
-    // Only class teaching staff (OWNER/TEACHER/ASSISTANT ACTIVE) may read member roster (SEC-FIND-06, SEC-FIND-08)
-    let class_id: Option<u64> = sqlx::query_scalar(
-        "SELECT c.id FROM classes c
-         LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
-         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
-         LIMIT 1",
-    )
-    .bind(auth.user_id)
-    .bind(&public_id)
-    .bind(auth.user_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let class_id = class_id.ok_or_else(|| {
-        AppError::Forbidden("Bạn không có quyền xem danh sách thành viên lớp.".to_string())
-    })?;
+    let class_id = extra::staff_class_in_workspace(&state, &auth, &public_id).await?;
 
     let members = sqlx::query_as::<_, ClassMemberDto>(
         "SELECT u.public_id AS user_public_id, u.name, cm.role, cm.status

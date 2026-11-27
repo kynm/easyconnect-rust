@@ -8,19 +8,22 @@ use crate::modules::{
 };
 use crate::shared::AppMetrics;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::http::{Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Json, Router, middleware};
+use axum::{
+    Json, Router,
+    middleware::{self, Next},
+};
 use serde_json::json;
 use sqlx::MySqlPool;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tower::{Layer, ServiceExt, service_fn};
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::{ServeDir, ServeFile};
-use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
@@ -117,11 +120,7 @@ pub fn build_router(state: AppState) -> Router {
         ))
         .layer(middleware::from_fn(security_headers))
         .layer(CompressionLayer::new())
-        .layer(RequestBodyLimitLayer::new(52 * 1024 * 1024)) // 52 MiB ceiling
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(30),
-        ))
+        .layer(middleware::from_fn(request_limits))
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &Request| {
                 let route = request
@@ -132,6 +131,42 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .with_state(state)
+}
+
+async fn request_limits(request: Request, next: Next) -> Response {
+    let upload = request.method() == Method::POST
+        && request
+            .extensions()
+            .get::<MatchedPath>()
+            .is_some_and(|path| path.as_str() == "/api/v1/classes/{class}/feed")
+        && request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("multipart/form-data"));
+    let (limit, seconds) = if upload {
+        (resources::FEED_UPLOAD_LIMIT, 600)
+    } else {
+        (52 * 1024 * 1024, 30)
+    };
+    let handler = service_fn(move |request: Request<_>| {
+        let next = next.clone();
+        async move {
+            Ok::<_, std::convert::Infallible>(next.run(request.map(axum::body::Body::new)).await)
+        }
+    });
+    let response = tokio::time::timeout(
+        Duration::from_secs(seconds),
+        RequestBodyLimitLayer::new(limit)
+            .layer(handler)
+            .oneshot(request),
+    )
+    .await;
+    match response {
+        Ok(Ok(response)) => response.into_response(),
+        Ok(Err(impossible)) => match impossible {},
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 async fn not_found_handler() -> impl IntoResponse {

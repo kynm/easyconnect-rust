@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import { apiRequest, apiUpload, type ClassItem } from '../services/api'
 
@@ -49,19 +50,32 @@ const message = ref('')
 const statuses: Record<Essay['status'], string> = {
   DRAFT: 'Bản nháp', PUBLISHED: 'Đã công bố', CLOSED: 'Đã đóng'
 }
+const route = useRoute()
+const classId = typeof route.query.class === 'string' ? route.query.class : ''
 
 function reportError(cause: unknown) {
   error.value = cause instanceof Error ? cause.message : 'Không thể thực hiện thao tác.'
 }
 
 async function loadEssays() {
-  essays.value = await apiRequest('/api/v1/essay-assessments')
+  const query = classId ? `?class_public_id=${encodeURIComponent(classId)}` : ''
+  essays.value = await apiRequest(`/api/v1/essay-assessments${query}`)
 }
 
 onMounted(async () => {
   try {
     const [, rows] = await Promise.all([loadEssays(), apiRequest<ClassItem[]>('/api/v1/classes')])
     classes.value = rows.filter(row => row.status === 'ACTIVE' && ['OWNER', 'TEACHER', 'ASSISTANT'].includes(row.member_role))
+    if (classes.value.some(row => row.public_id === classId)) {
+      draft.value.class_public_id = classId
+      showDraft.value = route.query.create === '1'
+    }
+    const selectedEssay = route.query.essay
+    if (typeof selectedEssay === 'string' && essays.value.some(item => item.essay.public_id === selectedEssay)) {
+      await showSubmissions(selectedEssay)
+      await nextTick()
+      document.getElementById(`essay-${selectedEssay}`)?.focus()
+    }
   } catch (cause) {
     reportError(cause)
   }
@@ -86,7 +100,7 @@ async function createDraft() {
       due_at: new Date(draft.value.due_at).toISOString()
     }, promptFiles.value))
     showDraft.value = false
-    draft.value = emptyDraft()
+    draft.value = { ...emptyDraft(), class_public_id: classes.value.some(row => row.public_id === classId) ? classId : '' }
     promptFiles.value = []
     message.value = 'Đã lưu bài tự luận ở trạng thái nháp.'
     await loadEssays()
@@ -202,7 +216,8 @@ async function publishGrade(submission: Submission) {
         <button type="submit" :disabled="busy" class="min-h-[44px] justify-self-start rounded-lg bg-blue-700 px-4 text-sm text-white">Lưu nháp đề</button>
       </form>
       <p v-if="!essays.length && !error" class="text-sm text-slate-600">Chưa có bài tự luận.</p>
-      <article v-for="{ essay, prompt_files } in essays" :key="essay.public_id" class="space-y-3 rounded-xl border bg-white p-4">
+      <RouterLink v-if="classId && classes.some(row => row.public_id === classId)" :to="{ path: `/teacher/classes/${encodeURIComponent(classId)}`, query: { tab: 'quizzes' } }" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Về bài kiểm tra của lớp</RouterLink>
+      <article v-for="{ essay, prompt_files } in essays" :id="`essay-${essay.public_id}`" :key="essay.public_id" tabindex="-1" class="scroll-mt-20 space-y-3 rounded-xl border bg-white p-4">
         <h2 class="font-bold">{{ essay.title }}</h2>
         <p class="text-sm text-slate-600">{{ essay.class_name }} · {{ statuses[essay.status] }} · {{ essay.max_score }} điểm</p>
         <div class="flex flex-wrap gap-2 text-sm">

@@ -1,20 +1,34 @@
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
+use crate::integrations::google_drive::objects::StoredBinary;
 use crate::modules::auth::AuthContext;
 use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, PaginationMeta, is_valid_public_id, new_public_id};
-use axum::extract::{Path, Query, State};
-use axum::http::header::CACHE_CONTROL;
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State};
+use axum::http::{
+    HeaderMap,
+    header::{CACHE_CONTROL, CONTENT_TYPE},
+};
+use axum::response::Response;
 use axum::routing::{get, patch};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{FromRow, MySql, MySqlConnection, QueryBuilder};
+use std::collections::HashMap;
+
+mod media;
+pub(super) const UPLOAD_LIMIT: usize = media::REQUEST_MAX;
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/classes/{class}/feed", get(list).post(create))
+        .route(
+            "/api/v1/classes/{class}/feed",
+            get(list)
+                .post(create)
+                .layer(DefaultBodyLimit::max(media::REQUEST_MAX)),
+        )
         .route(
             "/api/v1/classes/{class}/feed/settings",
             patch(update_settings),
@@ -22,6 +36,10 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/api/v1/classes/{class}/feed/{post}",
             patch(update).delete(remove),
+        )
+        .route(
+            "/api/v1/classes/{class}/posts/{post}/attachments/{attachment}/{action}",
+            get(attachment),
         )
 }
 
@@ -91,6 +109,86 @@ struct PostDto {
     can_delete: bool,
     can_pin: bool,
     can_hide: bool,
+    #[sqlx(skip)]
+    attachments: Vec<AttachmentDto>,
+}
+
+#[derive(Debug, FromRow, Serialize)]
+struct AttachmentDto {
+    #[serde(skip)]
+    post_public_id: String,
+    public_id: String,
+    name: String,
+    mime: String,
+    size: u64,
+}
+
+async fn attach_metadata(
+    conn: &mut MySqlConnection,
+    class_id: u64,
+    posts: &mut [PostDto],
+) -> AppResult<()> {
+    if posts.is_empty() {
+        return Ok(());
+    }
+    let mut sql = QueryBuilder::<MySql>::new(
+        "SELECT p.public_id AS post_public_id, a.public_id, a.original_filename AS name,
+                a.mime_type AS mime, a.file_size AS size
+         FROM class_post_attachments a JOIN class_posts p ON p.id = a.post_id AND p.class_id = a.class_id
+         WHERE a.comment_id IS NULL AND a.class_id = ",
+    );
+    sql.push_bind(class_id).push(" AND p.public_id IN (");
+    {
+        let mut ids = sql.separated(", ");
+        for post in posts.iter() {
+            ids.push_bind(&post.public_id);
+        }
+    }
+    sql.push(") ORDER BY a.id");
+    let mut by_post = HashMap::<String, Vec<AttachmentDto>>::new();
+    for item in sql
+        .build_query_as::<AttachmentDto>()
+        .fetch_all(conn)
+        .await?
+    {
+        by_post
+            .entry(item.post_public_id.clone())
+            .or_default()
+            .push(item);
+    }
+    for post in posts {
+        post.attachments = by_post.remove(&post.public_id).unwrap_or_default();
+    }
+    Ok(())
+}
+
+async fn attachment(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, post, attachment, action)): Path<(String, String, String, String)>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let missing = || AppError::NotFound("Không tìm thấy tệp đính kèm.".into());
+    if !is_valid_public_id(&post)
+        || !is_valid_public_id(&attachment)
+        || !matches!(action.as_str(), "view" | "download")
+    {
+        return Err(missing());
+    }
+    let mut conn = state.db.acquire().await?;
+    let scope = access(&mut conn, &auth, &class, false).await?;
+    let file = sqlx::query_as::<_, StoredBinary>(
+        "SELECT a.drive_file_id, COALESCE(a.storage_target, 'system') AS storage_target,
+                COALESCE(a.drive_owner_id, c.owner_teacher_id) AS owner_id, a.drive_account_id,
+                a.original_filename AS name, a.mime_type AS mime, a.file_size AS size
+         FROM class_post_attachments a JOIN class_posts p ON p.id = a.post_id AND p.class_id = a.class_id
+         JOIN classes c ON c.id = p.class_id
+         WHERE p.class_id = ? AND p.public_id = ? AND a.public_id = ? AND a.comment_id IS NULL
+           AND p.deleted_at IS NULL AND (? OR p.is_hidden = 0)",
+    ).bind(scope.id).bind(post).bind(attachment).bind(scope.is_staff)
+     .fetch_optional(&mut *conn).await?.ok_or_else(missing)?;
+    drop(conn);
+    file.open(&state, &headers, action == "view").await
 }
 
 fn posts<'args>(auth: &AuthContext, access: &FeedAccess) -> QueryBuilder<'args, MySql> {
@@ -167,7 +265,7 @@ async fn list(
     let total = total as u64;
     let last_page = total.div_ceil(per_page).max(1);
     let current_page = query.page.unwrap_or(1).clamp(1, last_page);
-    let rows = posts(&auth, &access)
+    let mut rows = posts(&auth, &access)
         .push(" ORDER BY cp.is_pinned DESC, cp.id DESC LIMIT ")
         .push_bind(per_page)
         .push(" OFFSET ")
@@ -175,6 +273,7 @@ async fn list(
         .build_query_as()
         .fetch_all(&mut *tx)
         .await?;
+    attach_metadata(&mut tx, access.id, &mut rows).await?;
     tx.commit().await?;
     Ok((
         [(CACHE_CONTROL, "private, no-store")],
@@ -204,8 +303,26 @@ async fn create(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(class): Path<String>,
-    Json(payload): Json<CreatePost>,
+    request: Request,
 ) -> AppResult<Json<ApiResponse<PostDto>>> {
+    let multipart = request
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("multipart/form-data"));
+    if multipart {
+        let mut conn = state.db.acquire().await?;
+        let scope = access(&mut conn, &auth, &class, false).await?;
+        require_posting(&scope)?;
+        drop(conn);
+        let form = Multipart::from_request(request, &state)
+            .await
+            .map_err(|_| media::invalid_form())?;
+        return media::create_with_files(state, auth, class, form).await;
+    }
+    let Json(payload) = Json::<CreatePost>::from_request(request, &state)
+        .await
+        .map_err(|error| AppError::Validation(error.body_text()))?;
     // Preserve the existing JSON client limit. The class composer uses the Laravel UI limits.
     let content = payload.content.trim();
     if !(1..=10_000).contains(&content.chars().count()) {
@@ -215,11 +332,7 @@ async fn create(
     }
     let mut tx = state.db.begin().await?;
     let access = access(&mut tx, &auth, &class, true).await?;
-    if !access.is_staff && !access.allow_student_posts {
-        return Err(AppError::Forbidden(
-            "Giáo viên đã tắt quyền đăng bài của học sinh trong lớp này.".into(),
-        ));
-    }
+    require_posting(&access)?;
     let public_id = new_public_id();
     let author_type = if access.is_staff {
         "TEACHER"
@@ -247,6 +360,16 @@ async fn create(
         .await?;
     tx.commit().await?;
     Ok(Json(ApiResponse::ok(created)))
+}
+
+fn require_posting(access: &FeedAccess) -> AppResult<()> {
+    if access.is_staff || access.allow_student_posts {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Giáo viên đã tắt quyền đăng bài của học sinh trong lớp này.".into(),
+        ))
+    }
 }
 
 #[derive(Deserialize)]
@@ -293,7 +416,8 @@ async fn update(
     .bind(&post)
     .execute(&mut *tx)
     .await?;
-    let updated = find_post(&mut tx, &auth, &access, &post).await?;
+    let mut updated = find_post(&mut tx, &auth, &access, &post).await?;
+    attach_metadata(&mut tx, access.id, std::slice::from_mut(&mut updated)).await?;
     tx.commit().await?;
     record_audit(&state.db, Some(auth.user_id), "CLASS_FEED_POST_UPDATE", Some("class"), Some(access.id),
         json!({"post_public_id": post, "is_pinned": updated.is_pinned, "is_hidden": updated.is_hidden}), None, None).await;
@@ -341,6 +465,16 @@ async fn remove(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    let cleanup_state = state.clone();
+    let cleanup_post = post.clone();
+    tokio::spawn(async move {
+        if media::cleanup_deleted_post(&cleanup_state, access.id, &cleanup_post)
+            .await
+            .is_err()
+        {
+            tracing::warn!("Chưa dọn được toàn bộ tệp Drive của bài đã xóa");
+        }
+    });
     record_audit(
         &state.db,
         Some(auth.user_id),

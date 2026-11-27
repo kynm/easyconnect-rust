@@ -6,16 +6,16 @@ Kiểm kê ngày 27/11/2026 trên hai lớp được chỉ định bằng phiên
 |---|---|---|---|---|---|---|---|---|---|---|
 | Bảng tin | Đăng văn bản, danh sách và số lượng | `ClassDetail`, `ClassFeedApiController::index/store` | `ClassFeed.vue`, `GET/POST /api/v1/classes/{class}/feed` | Khác | Đúng với văn bản | Có phân trang và số lượng | Giáo viên lớp, học sinh đang hoạt động | Pass staging | P1 | In progress |
 | Bảng tin | Sửa, xóa, ghim, ẩn và quyền đăng học sinh | `ClassDetail`, `ClassFeedService` | `ClassFeed.vue`, `PATCH/DELETE .../feed/{post}`, `PATCH .../feed/settings` | Khác | Có menu và xác nhận | Có | Đã kiểm tra quyền tác giả, giáo viên và học sinh | Pass staging | P1 | In progress |
-| Bảng tin | Đính kèm, xem trước và tải | `ClassFeedService`, `ClassPostAttachmentController` | Feed Axum và Vue | Thiếu | Thiếu | Thiếu | Chưa kiểm tra | Blocked | P1 | Pending |
+| Bảng tin | Đính kèm, xem trước và tải | `ClassFeedService`, `ClassPostAttachmentController` | `ClassFeed.vue`, `resources/feed/media.rs`, `google_drive/objects.rs` | Có chọn và xem tệp | Điều phối tải lên và tải xuống | Có lưu Drive và truyền theo khoảng byte | Kiểm tra quyền theo lớp, bài, trạng thái ẩn và tài khoản Drive | Hoãn Kết nối Drive | P1 | In progress |
 | Lộ trình học | Giai đoạn, mục con, tiến độ, đánh giá, sắp thứ tự | `ClassDetail`, `ClassRoadmap*ApiController`, `StudentRoadmap*` | `ClassRoadmap.vue`, `roadmaps/phases.rs` | Khác | Có sửa, hoàn thành và chuyển giai đoạn | Có PATCH và sắp thứ tự | Học sinh bị từ chối sửa | Pass staging cho thao tác đã bổ sung | P1 | In progress |
-| Bài giảng | Soạn, chọn từ kho, xuất bản, mở và gỡ | `ClassDetail`, `ContentLibrary`, `LessonAttachmentController` | `ClassMaterials.vue`, `resources/storage.rs` | Thiếu trình soạn đầy đủ | Có chọn từ kho và gỡ | Có POST/DELETE liên kết | Học sinh bị từ chối gỡ | Pass API staging cho liên kết | P1 | In progress |
-| Tài liệu | Upload, chọn từ kho, xem online, tải, gỡ | `ClassDetail`, `ResourceDownloadController` | `ClassMaterials.vue`, `resources/storage.rs` | Khác | Có chọn, tìm và gỡ | Có POST/DELETE liên kết, xem và tải tệp cục bộ | Đã kiểm tra mất quyền sau khi gỡ | Pass PDF staging | P1 | In progress |
+| Bài giảng | Soạn, chọn từ kho, xuất bản, mở và gỡ | `ClassDetail`, `ContentLibrary`, `LessonAttachmentController` | `ClassMaterials.vue`, `ClassLessonDialog.vue`, `resources/class_lessons.rs` | Có trình soạn Markdown và xem trước | Có tạo, mở, sửa, chọn từ kho và gỡ | Thêm tạo, đọc, sửa và đọc tệp lịch sử | Học sinh chỉ thấy bài đã xuất bản, chủ sở hữu sửa nội dung | Pass API staging cho liên kết. Hoãn kết nối Drive | P1 | In progress |
+| Tài liệu | Upload, chọn từ kho, xem online, tải, gỡ | `ClassDetail`, `ResourceDownloadController` | `ClassMaterials.vue`, `resources/storage.rs` | Có hộp thoại tải nhiều tệp | Có tải, chọn, tìm và gỡ | Có API theo lớp để xem và tải tệp cục bộ hoặc Drive | Đã kiểm tra mất quyền sau khi gỡ | Pass PDF staging. Hoãn kết nối Drive | P1 | In progress |
 | Bài tập | Tab danh sách, giao, nộp, chấm và tình hình nộp | `ClassDetail`, `AssignmentManager`, `StudentAssignmentController` | `ClassAssignments.vue`, `TeacherAssignmentsView`, `StudentAssignmentsView` | Có tab, khác màn hình con | Có đường dẫn nộp và chấm | Danh sách theo lớp, tái sử dụng luồng ghi | Đã kiểm tra quyền hiện danh sách | Pass staging cho giao–nộp–chấm | P1 | In progress |
-| Kiểm tra | Đề có sẵn, Quick Quiz, từ tệp, tự luận, phổ điểm | `ClassDetail`, `QuizManager`, `EssayAssessments`, `QuizPlayer` | `ClassDetailView`, `examinations`, `assignments` | Thiếu thao tác | Thiếu điểm vào | Một phần | Chưa kiểm tra | Blocked | P1 | Pending |
-| Thành viên | Thành viên, lời mời, hàng đợi và quản lý lớp | `ClassDetail`, `ClassPolicy`, `TeacherClassInviteController` | `ClassDetailView`, `classrooms` | Khác | Một phần | Một phần | Chưa kiểm tra | Blocked | P1 | Pending |
+| Kiểm tra | Đề có sẵn, Quick Quiz, từ tệp, tự luận, phổ điểm | `ClassDetail`, `QuizManager`, `EssayAssessments`, `QuizPlayer` | `ClassDetailView`, `TeacherQuizzesView`, `TeacherEssaysView`, `TeacherExamImportView` | Có điểm vào, thiếu Quick Quiz | Chọn sẵn lớp, mở bài nộp và giữ ngữ cảnh nhập đề | Có lọc tự luận theo lớp | Dùng quyền khảo thí hiện có | Kiểm thử staging | P1 | In progress |
+| Thành viên | Thành viên, lời mời, hàng đợi và quản lý lớp | `ClassDetail`, `ClassPolicy`, `TeacherClassInviteController` | `ClassInvitationPanel.vue`, `ClassDetailView`, `classrooms` | Có QR và biểu mẫu thiết lập | Có tìm kiếm, lọc, đổi cấu hình và xác nhận đổi mã | Có PATCH lời mời theo lớp | Giới hạn giáo viên theo lớp và workspace | Kiểm thử staging | P1 | In progress |
 | Bảng điểm | Tổng hợp, hiển thị từng cột và điểm thành phần | `GradebookService`, `ClassDetail` | `ClassGradebook.vue`, `GET .../gradebook/details` | Khác về bố cục | Hiển thị cột và phân trang | Có quy đổi hệ 10 theo nguồn | Chỉ giáo viên lớp | Pass staging cho dữ liệu kiểm thử | P0 | In progress |
-| Nhận xét | Đợt nhận xét, autosave, lưu tất cả, lịch sử và xuất ảnh | `ClassDetail`, `StudentCommentApiController` | `ClassDetailView`, `classrooms::extra` | Có biểu mẫu sửa, thiếu công cụ kỳ | Lưu đơn lẻ | Cập nhật cùng kỳ, giữ ULID | Học sinh chỉ đọc nhận xét cá nhân | Pass staging cho tạo, sửa, đọc | P1 | In progress |
-| Dùng chung | Menu Thêm nội dung, điều hướng, responsive | `ClassDetail`, `class-detail.blade.php` | `ClassDetailView` | Thiếu menu | Thiếu điểm vào | Theo module | Chưa kiểm tra | Blocked | P1 | Pending |
+| Nhận xét | Đợt nhận xét, autosave, lưu tất cả, lịch sử và xuất ảnh | `ClassDetail`, `StudentCommentApiController` | `ClassDetailView`, `ClassCommentPeriod.vue`, `classrooms::extra` | Có biểu mẫu đơn lẻ và theo đợt | Có tự lưu, lưu tất cả và xem lịch sử | Cập nhật cùng kỳ, giữ ULID. Có API hàng loạt và lịch sử | Học sinh chỉ đọc nhận xét cá nhân | Kiểm thử staging | P1 | In progress |
+| Dùng chung | Menu Thêm nội dung, điều hướng, responsive | `ClassDetail`, `class-detail.blade.php` | `ClassDetailView` | Có menu tại lớp | Mở các điểm vào theo loại nội dung | Theo module | Chỉ hiện thao tác cho nhân sự lớp | Kiểm thử staging | P1 | In progress |
 
 ## Phạm vi thay đổi bảng tin
 
@@ -23,19 +23,27 @@ Tác vụ `MODIFY` gồm bổ sung thao tác văn bản qua router `resources` v
 
 Kiểm chứng trên MySQL staging bằng dữ liệu thử. Kiểm tra đọc, sửa, ghim, ẩn, xóa, tải lại và từ chối khi thiếu quyền hoặc ghép bài với lớp khác. Có thể hoàn tác thay đổi mã bằng Git. Bài xóa dùng `deleted_at` hiện hữu. CodeGraph Rust không có chỉ mục và đầu nối không tìm thấy chỉ mục PHP từ đường dẫn máy Windows. Việc đọc mã dùng PowerShell và `rg`.
 
+Tệp bảng tin giới hạn năm tệp, tối đa 50 MiB mỗi tệp. Máy chủ xác thực loại tệp bằng nội dung, kiểm tra mã độc trước khi ghi vào Drive hệ thống và giữ đúng tài khoản Drive đối với tệp cá nhân. Dữ liệu xem và tải đi qua quyền bài viết. Tác vụ dọn Drive bắt đầu sau khi bài bị xóa trong cơ sở dữ liệu. Lỗi dọn giữ lại metadata để đối soát. Kiểm thử kết nối Drive theo hai loại tài khoản được hoãn theo yêu cầu.
+
 ## Phạm vi thay đổi giai đoạn lộ trình
 
 Tác vụ `MODIFY` đối chiếu `ClassRoadmapService::updateItem`, `toggleComplete` và `reorderItems`. Cập nhật tiêu đề, ngày và ghi chú. Trạng thái hoàn thành lưu người và thời điểm thực hiện. Sắp xếp dùng tập ULID đầy đủ thuộc lớp và thứ tự liên tục, có giao dịch để tránh ghi một phần. Các thao tác dùng cùng phạm vi giáo viên theo lớp và workspace. Bảng tiến độ, đánh giá và công thức phần trăm dùng nghiệp vụ hiện tại.
 
+Mục con hỗ trợ cập nhật nội dung, ẩn và hiện, đổi học sinh được giao, nhân bản và sắp xếp. Bản sao mang nội dung, liên kết và danh sách được giao. Đánh giá bản sao bắt đầu ở trạng thái chưa đánh giá. Đổi danh sách giữ bản ghi và lịch sử đánh giá hiện hữu.
+
 ## Phạm vi thay đổi học liệu
 
 `ClassDetail` của Laravel cho phép chọn từ kho và gỡ liên kết học liệu. Hai loại tài liệu gồm bản ghi `resources` và bài giảng có loại `DOCUMENT`. Rust tái sử dụng điểm vào xuất bản theo từng loại, bổ sung gỡ liên kết theo ULID của lớp và học liệu, lưu nội dung gốc trong kho. Vue phân loại bằng trường `lesson_type` trong API `materials`.
+
+Trình soạn ở trang lớp Laravel lưu Markdown vào `lessons.blocks`. Rust thêm tạo, mở và sửa bài giảng theo lớp, lưu nháp, xem trước Markdown đã làm sạch, và hiển thị video từ liên kết. API chi tiết chỉ trả nội dung công khai theo quyền và giữ các block ngoài nội dung khi lưu. Giáo viên tải nhiều tài liệu từ menu chung qua API lưu trữ có kiểm tra của Rust. Luồng tải lưu bước đã thành công để tránh tạo thêm bản ghi khi thử lại.
 
 Ca Edge với PDF thật phát hiện phản hồi `private, max-age=300` khiến trình duyệt đọc lại tệp sau khi gỡ liên kết. Tải đầy đủ và tải theo khoảng byte dùng `private, no-store` để lần đọc kế tiếp kiểm tra lại quyền. Ca hồi quy yêu cầu trả `403` cho học sinh sau khi gỡ khỏi lớp.
 
 ## Phạm vi thay đổi tab Bài tập
 
 Tác vụ `NEW` trong trang lớp. Danh sách giáo viên kiểm tra vai trò và workspace của lớp, lấy số đã nộp và số người được giao theo nguồn. Danh sách học sinh có bộ lọc ULID lớp trên truy vấn xuất bản hiện có. Các điểm vào nộp và chấm dùng lại màn hình và API hiện có để tránh thay đổi quy tắc hạn nộp, nộp lại và chấm điểm.
+
+Tác vụ `MODIFY` cho tab Kiểm tra bổ sung danh sách tự luận của đúng lớp vào tab giáo viên và giữ lớp đã chọn khi giao đề, nhập đề hoặc tạo tự luận. API lọc tự luận là tùy chọn và dùng quyền giáo viên của route hiện hữu. Luồng ghi tiếp tục qua API khảo thí hiện tại.
 
 ## Phạm vi thay đổi bảng điểm
 
@@ -44,3 +52,5 @@ Tác vụ `MODIFY` hiển thị từng bài và điểm tổng hợp theo `Grade
 ## Phạm vi thay đổi nhận xét
 
 Tác vụ `INCIDENT` xử lý lỗi khi lưu lần hai cùng kỳ. Laravel cập nhật theo khóa lớp, học sinh và kỳ, trong khi Rust luôn chèn mới và vướng ràng buộc duy nhất. Cập nhật hoặc tạo theo khóa hiện hữu, giữ ULID và xác nhận học sinh đang hoạt động. Vue cho phép chọn bản ghi đã có để sửa và hiển thị lỗi lưu tại biểu mẫu.
+
+Giáo viên mở nhận xét theo đợt để chọn kỳ, sửa nhiều dòng và xem lịch sử của từng học sinh. Tự lưu gộp các dòng đã đổi sau khi ngừng nhập. Lưu tất cả dùng cùng API theo lớp. API hàng loạt xử lý trong giao dịch và chỉ ghi cho học sinh còn hoạt động trong lớp. Xuất ảnh và thông báo nhận xét mới còn mở.

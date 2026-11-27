@@ -11,12 +11,16 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 use validator::Validate;
 
+mod class_lessons;
 mod feed;
 pub mod storage;
+
+pub(crate) const FEED_UPLOAD_LIMIT: usize = feed::UPLOAD_LIMIT;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/lessons", get(list_lessons).post(create_lesson))
+        .merge(class_lessons::router())
         .merge(feed::router())
         .merge(storage::storage_router())
 }

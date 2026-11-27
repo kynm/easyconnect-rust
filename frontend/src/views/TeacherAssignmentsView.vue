@@ -76,6 +76,9 @@ onMounted(async () => {
   try {
     const [, owned] = await Promise.all([load(), apiRequest<ClassItem[]>('/api/v1/classes')])
     classes.value = owned.filter((item) => item.status === 'ACTIVE' && item.member_role === 'OWNER')
+    if (route.query.create === '1' && classes.value.some(item => item.public_id === classId)) {
+      showCreate.value = true
+    }
     if (classId && typeof route.query.publication === 'string') {
       const rows = await apiRequest<ClassHomework[]>(`/api/v1/classes/${encodeURIComponent(classId)}/assignments`)
       const item = rows.find(row => row.public_id === route.query.publication)

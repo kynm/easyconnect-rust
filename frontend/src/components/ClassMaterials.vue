@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { apiRequest } from '../services/api'
+import { apiRequest, apiUpload } from '../services/api'
+import ClassLessonDialog from './ClassLessonDialog.vue'
 
 interface Lesson {
   public_id: string
@@ -8,6 +9,7 @@ interface Lesson {
   lesson_type: string
   description: string | null
   topic: string | null
+  status: string
 }
 
 interface Resource {
@@ -18,6 +20,7 @@ interface Resource {
   mime_type: string
   file_size_bytes: number
   file_public_id: string | null
+  has_file?: boolean
 }
 
 export interface Materials {
@@ -53,6 +56,12 @@ const search = ref('')
 const selected = ref<string[]>([])
 const picker = ref<HTMLDialogElement>()
 const confirmation = ref<HTMLDialogElement>()
+const lessonDialog = ref<InstanceType<typeof ClassLessonDialog>>()
+const uploadDialog = ref<HTMLDialogElement>()
+const filePicker = ref<HTMLInputElement>()
+const uploads = ref<{ file: File; fileId?: string; resourceId?: string }[]>([])
+const uploadForm = ref({ title: '', description: '', topic: '' })
+const uploadedCount = ref(0)
 const removing = ref<ReturnType<typeof entries>[number]>()
 const previewTypes = new Set([
   'application/pdf', 'image/jpeg', 'image/png', 'image/gif', 'image/webp',
@@ -148,18 +157,80 @@ async function remove() {
   }
 }
 
-function fileUrl(publicId: string) {
-  return `/api/v1/files/${encodeURIComponent(publicId)}/download`
+async function lessonSaved(message: string) {
+  status.value = message
+  await load()
 }
+
+function createLesson() {
+  lessonDialog.value?.startCreate()
+}
+
+function openUpload() {
+  uploads.value = []
+  uploadedCount.value = 0
+  uploadForm.value = { title: '', description: '', topic: '' }
+  dialogError.value = ''
+  if (filePicker.value) filePicker.value.value = ''
+  uploadDialog.value?.showModal()
+}
+
+function chooseUploads(event: Event) {
+  const input = event.target as HTMLInputElement
+  uploads.value = Array.from(input.files ?? [], file => ({ file }))
+  uploadedCount.value = 0
+}
+
+async function uploadResources() {
+  if (saving.value || !uploads.value.length) return
+  saving.value = true
+  status.value = ''
+  dialogError.value = ''
+  const single = uploads.value.length === 1 && uploadedCount.value === 0
+  try {
+    while (uploads.value.length) {
+      const entry = uploads.value[0]
+      if (!entry.fileId) {
+        const data = new FormData()
+        data.append('file', entry.file)
+        entry.fileId = (await apiUpload<{ public_id: string }>('/api/v1/files/upload', data)).public_id
+      }
+      if (!entry.resourceId) {
+        const stem = entry.file.name.replace(/\.[^.]+$/, '')
+        const title = (single ? uploadForm.value.title.trim() : '') || (stem.length < 2 ? entry.file.name : stem).slice(0, 200)
+        entry.resourceId = (await apiRequest<Resource>('/api/v1/resources', {
+          method: 'POST',
+          body: JSON.stringify({ ...uploadForm.value, title, teacher_file_public_id: entry.fileId }),
+        })).public_id
+      }
+      await apiRequest(`${props.endpoint}/resources/${encodeURIComponent(entry.resourceId)}/publish`, { method: 'POST' })
+      uploads.value.shift()
+      uploadedCount.value += 1
+    }
+    uploadDialog.value?.close()
+    status.value = `Đã tải lên và thêm ${uploadedCount.value} tài liệu vào lớp.`
+  } catch (cause) {
+    dialogError.value = cause instanceof Error ? cause.message : 'Không thể tải tài liệu.'
+  } finally {
+    if (uploadedCount.value) await load()
+    saving.value = false
+  }
+}
+
+defineExpose({ createLesson, openUpload })
 </script>
 
 <template>
   <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5" :aria-busy="loading">
     <header class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="font-bold text-slate-900">{{ mode === 'lessons' ? 'Bài giảng trong lớp' : 'Tài liệu học tập' }}</h2>
-      <button v-if="staff" type="button" class="min-h-[44px] rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700" @click="openPicker">
-        Thêm từ Kho học liệu
-      </button>
+      <div v-if="staff" class="flex flex-wrap gap-2">
+        <button type="button" class="min-h-[44px] rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700" @click="openPicker">
+          Thêm từ Kho học liệu
+        </button>
+        <button v-if="mode === 'lessons'" type="button" class="min-h-[44px] rounded-xl bg-blue-700 px-3 text-sm font-semibold text-white" @click="createLesson">Tạo bài giảng</button>
+        <button v-else type="button" class="min-h-[44px] rounded-xl bg-blue-700 px-3 text-sm font-semibold text-white" @click="openUpload">Tải tài liệu</button>
+      </div>
     </header>
     <p v-if="status" role="status" class="text-sm text-emerald-800">{{ status }}</p>
     <p v-if="loading" role="status" class="text-sm text-slate-600">Đang tải học liệu…</p>
@@ -173,12 +244,15 @@ function fileUrl(publicId: string) {
         <div class="min-w-0 flex-1 break-words">
           <h3 class="font-semibold text-slate-900">{{ item.title }}</h3>
           <p class="text-xs text-slate-600">{{ item.kind === 'lessons' ? item.topic || item.lesson_type : item.file_name }}</p>
+          <span v-if="item.kind === 'lessons' && item.status === 'DRAFT'" class="text-xs font-semibold text-amber-800">Bản nháp</span>
           <p v-if="item.description" class="mt-1 whitespace-pre-wrap text-sm text-slate-700">{{ item.description }}</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <template v-if="item.kind === 'resources' && item.file_public_id">
-            <a v-if="previewTypes.has(item.mime_type)" :href="fileUrl(item.file_public_id)" target="_blank" rel="noopener" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Xem online</a>
-            <a :href="fileUrl(item.file_public_id)" :download="item.file_name" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Tải xuống</a>
+          <button v-if="item.kind === 'lessons'" type="button" class="min-h-[44px] rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700"
+            @click="lessonDialog?.open(item.public_id)">Mở bài giảng</button>
+          <template v-if="item.kind === 'resources' && item.has_file">
+            <a v-if="previewTypes.has(item.mime_type)" :href="`${endpoint}/${key(item)}/file?preview=true`" target="_blank" rel="noopener" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Xem online</a>
+            <a :href="`${endpoint}/${key(item)}/file`" :download="item.file_name" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Tải xuống</a>
           </template>
           <button v-if="staff" type="button" :aria-label="`Gỡ ${item.title}`" class="min-h-[44px] px-3 text-sm font-semibold text-red-700" @click="askRemove(item)">Gỡ</button>
         </div>
@@ -211,5 +285,31 @@ function fileUrl(publicId: string) {
         <button type="button" :disabled="saving" class="min-h-[44px] rounded-xl bg-red-700 px-3 font-semibold text-white disabled:opacity-60" @click="remove">Xác nhận gỡ</button>
       </div>
     </dialog>
+    <dialog ref="uploadDialog" aria-labelledby="class-resource-upload" class="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-xl backdrop:bg-slate-900/50" @cancel="saving && $event.preventDefault()">
+      <form class="space-y-3 text-sm" @submit.prevent="uploadResources">
+        <h2 id="class-resource-upload" class="font-bold">Tải tài liệu vào lớp</h2>
+        <p v-if="dialogError" role="alert" class="text-red-700">{{ dialogError }}</p>
+        <p v-if="uploadedCount" role="status">Đã thêm {{ uploadedCount }} tài liệu.</p>
+        <label class="block space-y-1">Tệp tài liệu
+          <input ref="filePicker" type="file" multiple :disabled="saving" class="block w-full rounded-lg border p-2" @change="chooseUploads">
+        </label>
+        <label v-if="uploads.length === 1 && uploadedCount === 0" class="block space-y-1">Tiêu đề
+          <input v-model="uploadForm.title" maxlength="200" placeholder="Dùng tên tệp khi để trống" :disabled="saving" class="block min-h-[44px] w-full rounded-lg border px-2">
+        </label>
+        <label class="block space-y-1">Chủ đề
+          <input v-model="uploadForm.topic" maxlength="100" :disabled="saving" class="block min-h-[44px] w-full rounded-lg border px-2">
+        </label>
+        <label class="block space-y-1">Mô tả
+          <textarea v-model="uploadForm.description" rows="2" maxlength="1000" :disabled="saving" class="block w-full rounded-lg border p-2" />
+        </label>
+        <div class="flex flex-wrap justify-end gap-2">
+          <button type="button" :disabled="saving" class="min-h-[44px] px-3" @click="uploadDialog?.close()">Hủy</button>
+          <button type="submit" :disabled="saving || !uploads.length" class="min-h-[44px] rounded-xl bg-blue-700 px-3 font-semibold text-white disabled:opacity-60">
+            {{ saving ? 'Đang tải lên…' : 'Tải lên và thêm vào lớp' }}
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <ClassLessonDialog ref="lessonDialog" :endpoint="endpoint" @saved="lessonSaved" />
   </section>
 </template>

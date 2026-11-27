@@ -4,8 +4,11 @@ use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
 use crate::modules::examinations::extra::load_student_attempt_results;
 use crate::security::audit::record_audit;
+use crate::security::crypto::{decrypt_token_compat, encrypt_gcm};
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::extract::{Path, State};
+use axum::http::header::CACHE_CONTROL;
+use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{Duration, NaiveDate, Utc};
@@ -14,7 +17,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::FromRow;
+use sqlx::{FromRow, MySqlConnection};
+use std::collections::BTreeMap;
 
 pub fn extra_router() -> Router<AppState> {
     Router::new()
@@ -24,7 +28,14 @@ pub fn extra_router() -> Router<AppState> {
             "/api/v1/classes/{public_id}/unarchive",
             post(unarchive_class),
         )
-        .route("/api/v1/classes/{public_id}/invite", get(get_invitation))
+        .route(
+            "/api/v1/classes/{public_id}/invite",
+            get(get_invitation).patch(update_invitation),
+        )
+        .route(
+            "/api/v1/classes/{public_id}/invite/restore",
+            post(restore_invitation),
+        )
         .route(
             "/api/v1/classes/{public_id}/invite/regenerate",
             post(regenerate_invitation),
@@ -48,6 +59,14 @@ pub fn extra_router() -> Router<AppState> {
         .route(
             "/api/v1/classes/{public_id}/comments",
             get(list_student_comments).post(create_student_comment),
+        )
+        .route(
+            "/api/v1/classes/{public_id}/comments/bulk",
+            post(save_comments_bulk),
+        )
+        .route(
+            "/api/v1/classes/{public_id}/comments/history/{student}",
+            get(comment_history),
         )
         .route(
             "/api/v1/classes/{public_id}/learning-summary",
@@ -297,7 +316,7 @@ async fn set_class_active(
     Ok(Json(ApiResponse::ok(json!({ "status": status }))))
 }
 
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Serialize, FromRow)]
 pub struct InvitationDto {
     pub public_id: String,
     pub token: Option<String>,
@@ -311,20 +330,174 @@ pub async fn get_invitation(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(public_id): Path<String>,
-) -> AppResult<Json<ApiResponse<Value>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+) -> AppResult<impl IntoResponse> {
+    let class_id = staff_class_in_workspace(&state, &auth, &public_id).await?;
+    let mut conn = state.db.acquire().await?;
+    let inv = current_invitation(&mut conn, class_id)
+        .await?
+        .map(|inv| show_invitation(&state, inv));
+    Ok((
+        [(CACHE_CONTROL, "private, no-store")],
+        Json(ApiResponse::ok(json!({ "invitation": inv }))),
+    ))
+}
 
-    let inv = sqlx::query_as::<_, InvitationDto>(
+async fn current_invitation(
+    conn: &mut sqlx::MySqlConnection,
+    class_id: u64,
+) -> AppResult<Option<InvitationDto>> {
+    Ok(sqlx::query_as::<_, InvitationDto>(
         "SELECT public_id, token, approval_mode, is_active, max_members, expires_at
-         FROM class_invitations WHERE class_id = ? AND is_active = 1
+         FROM class_invitations WHERE class_id = ?
          ORDER BY id DESC LIMIT 1",
     )
     .bind(class_id)
-    .fetch_optional(&state.db)
-    .await?;
+    .fetch_optional(conn)
+    .await?)
+}
 
-    Ok(Json(ApiResponse::ok(json!({ "invitation": inv }))))
+fn raw_invitation_token(value: &str) -> bool {
+    matches!(value.len(), 32 | 64)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn show_invitation(state: &AppState, mut inv: InvitationDto) -> InvitationDto {
+    inv.token = inv.token.take().and_then(|stored| {
+        if raw_invitation_token(&stored) {
+            return Some(stored);
+        }
+        let (token, _) = decrypt_token_compat(
+            &stored,
+            state.config.token_encryption_key.as_deref(),
+            state.config.legacy_laravel_app_key.as_deref(),
+        )
+        .ok()?;
+        raw_invitation_token(&token).then_some(token)
+    });
+    inv
+}
+
+fn store_invitation_token(state: &AppState, token: &str) -> AppResult<String> {
+    if let Some(key) = state.config.token_encryption_key.as_deref() {
+        return encrypt_gcm(token, key).map_err(AppError::Internal);
+    }
+    if state.config.is_production() {
+        return Err(AppError::ServiceUnavailable(
+            "Lưu liên kết mời cần khóa mã hóa của hệ thống.".into(),
+        ));
+    }
+    Ok(token.to_owned())
+}
+
+fn invitation_mode(value: &str) -> AppResult<&'static str> {
+    match value.trim().to_ascii_uppercase().as_str() {
+        "MANUAL" | "REQUIRE_APPROVAL" => Ok("REQUIRE_APPROVAL"),
+        "AUTO" | "AUTO_APPROVE" => Ok("AUTO_APPROVE"),
+        _ => Err(AppError::Validation(
+            "Chế độ duyệt liên kết mời không hợp lệ.".into(),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+struct InvitationSettings {
+    public_id: String,
+    approval_mode: String,
+    is_active: bool,
+    max_members: Option<u32>,
+    expires_at: Option<chrono::DateTime<Utc>>,
+}
+
+async fn lock_invitation_class(conn: &mut sqlx::MySqlConnection, class: u64) -> AppResult<()> {
+    sqlx::query_scalar::<_, u64>("SELECT id FROM classes WHERE id = ? FOR UPDATE")
+        .bind(class)
+        .fetch_one(conn)
+        .await?;
+    Ok(())
+}
+
+async fn update_invitation(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class): Path<String>,
+    Json(payload): Json<InvitationSettings>,
+) -> AppResult<impl IntoResponse> {
+    let class_id = staff_class_in_workspace(&state, &auth, &class).await?;
+    let mode = invitation_mode(&payload.approval_mode)?;
+    if payload
+        .max_members
+        .is_some_and(|limit| !(1..=1000).contains(&limit))
+    {
+        return Err(AppError::Validation(
+            "Giới hạn thành viên phải từ 1 đến 1000.".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    lock_invitation_class(&mut tx, class_id).await?;
+    let mut current = current_invitation(&mut tx, class_id)
+        .await?
+        .filter(|invitation| invitation.public_id == payload.public_id)
+        .ok_or_else(|| {
+            AppError::Conflict("Liên kết đã thay đổi. Vui lòng tải lại cấu hình.".into())
+        })?;
+    sqlx::query(
+        "UPDATE class_invitations SET approval_mode = ?, is_active = ?, max_members = ?, expires_at = ?, updated_at = NOW()
+         WHERE class_id = ? AND public_id = ?",
+    ).bind(mode).bind(payload.is_active).bind(payload.max_members).bind(payload.expires_at)
+     .bind(class_id).bind(&current.public_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    current.approval_mode = mode.into();
+    current.is_active = i8::from(payload.is_active);
+    current.max_members = payload.max_members;
+    current.expires_at = payload.expires_at;
+    Ok((
+        [(CACHE_CONTROL, "private, no-store")],
+        Json(ApiResponse::ok(show_invitation(&state, current))),
+    ))
+}
+
+#[derive(Deserialize)]
+struct RestoreInvite {
+    token: String,
+}
+
+async fn restore_invitation(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class): Path<String>,
+    Json(payload): Json<RestoreInvite>,
+) -> AppResult<impl IntoResponse> {
+    let class_id = staff_class_in_workspace(&state, &auth, &class).await?;
+    if !raw_invitation_token(&payload.token) {
+        return Err(AppError::Validation(
+            "Liên kết tham gia không hợp lệ.".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    lock_invitation_class(&mut tx, class_id).await?;
+    let mut invitation = current_invitation(&mut tx, class_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy liên kết mời của lớp.".into()))?;
+    let hash = hex::encode(Sha256::digest(payload.token.as_bytes()));
+    let matches: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM class_invitations WHERE class_id = ? AND public_id = ? AND token_hash = ?",
+    ).bind(class_id).bind(&invitation.public_id).bind(hash).fetch_one(&mut *tx).await?;
+    if matches != 1 {
+        return Err(AppError::Validation(
+            "Liên kết không khớp với liên kết hiện tại của lớp.".into(),
+        ));
+    }
+    let token = store_invitation_token(&state, &payload.token)?;
+    sqlx::query("UPDATE class_invitations SET token = ?, updated_at = NOW() WHERE class_id = ? AND public_id = ?")
+        .bind(token).bind(class_id).bind(&invitation.public_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    invitation.token = Some(payload.token);
+    Ok((
+        [(CACHE_CONTROL, "private, no-store")],
+        Json(ApiResponse::ok(invitation)),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -339,37 +512,35 @@ pub async fn regenerate_invitation(
     auth: AuthContext,
     Path(public_id): Path<String>,
     Json(payload): Json<RegenerateInviteRequest>,
-) -> AppResult<Json<ApiResponse<InvitationDto>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+) -> AppResult<impl IntoResponse> {
+    let class_id = staff_class_in_workspace(&state, &auth, &public_id).await?;
 
-    let mut raw_bytes = [0u8; 16];
+    let mut raw_bytes = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut raw_bytes);
     let plain_token = hex::encode(raw_bytes);
+    let stored_token = store_invitation_token(&state, &plain_token)?;
     let token_hash = hex::encode(Sha256::digest(plain_token.as_bytes()));
     let inv_pub = new_public_id();
 
-    let requested_mode = payload
-        .approval_mode
-        .as_deref()
-        .unwrap_or("MANUAL")
-        .trim()
-        .to_ascii_uppercase();
-    let approval_mode = match requested_mode.as_str() {
-        "MANUAL" | "REQUIRE_APPROVAL" => "REQUIRE_APPROVAL".to_owned(),
-        "AUTO" | "AUTO_APPROVE" => "AUTO_APPROVE".to_owned(),
-        _ => {
-            return Err(AppError::Validation(
-                "Chế độ duyệt liên kết mời không hợp lệ.".into(),
-            ));
-        }
-    };
+    let mut tx = state.db.begin().await?;
+    lock_invitation_class(&mut tx, class_id).await?;
+    let previous = current_invitation(&mut tx, class_id).await?;
+    let approval_mode = invitation_mode(
+        payload
+            .approval_mode
+            .as_deref()
+            .or(previous.as_ref().map(|row| row.approval_mode.as_str()))
+            .unwrap_or("REQUIRE_APPROVAL"),
+    )?;
     let expires_at = payload
         .expires_days
-        .filter(|&d| d > 0 && d <= 365)
-        .map(|d| Utc::now() + Duration::days(d));
-
-    let mut tx = state.db.begin().await?;
+        .filter(|&days| (1..=365).contains(&days))
+        .map(|days| Utc::now() + Duration::days(days))
+        .or_else(|| previous.as_ref().and_then(|row| row.expires_at));
+    let max_members = payload
+        .max_members
+        .or_else(|| previous.as_ref().and_then(|row| row.max_members));
+    let is_active = previous.as_ref().map_or(1, |row| row.is_active);
     sqlx::query(
         "UPDATE class_invitations SET is_active = 0, updated_at = NOW() WHERE class_id = ?",
     )
@@ -379,27 +550,31 @@ pub async fn regenerate_invitation(
 
     sqlx::query(
         "INSERT INTO class_invitations (public_id, class_id, token_hash, token, is_active, approval_mode, expires_at, max_members, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, ?, ?, NOW(), NOW())",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
     )
     .bind(&inv_pub)
     .bind(class_id)
     .bind(&token_hash)
-    .bind(&plain_token)
-    .bind(&approval_mode)
+    .bind(&stored_token)
+    .bind(is_active)
+    .bind(approval_mode)
     .bind(expires_at)
-    .bind(payload.max_members)
+    .bind(max_members)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
 
-    Ok(Json(ApiResponse::ok(InvitationDto {
-        public_id: inv_pub,
-        token: Some(plain_token),
-        approval_mode,
-        is_active: 1,
-        max_members: payload.max_members,
-        expires_at,
-    })))
+    Ok((
+        [(CACHE_CONTROL, "private, no-store")],
+        Json(ApiResponse::ok(InvitationDto {
+            public_id: inv_pub,
+            token: Some(plain_token),
+            approval_mode: approval_mode.into(),
+            is_active,
+            max_members,
+            expires_at,
+        })),
+    ))
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -617,7 +792,7 @@ pub async fn list_student_comments(
     }
 
     let rows = if auth.require_role("teacher").is_ok() {
-        let cid = comment_staff_class(&state, &auth, &class_pub).await?;
+        let cid = staff_class_in_workspace(&state, &auth, &class_pub).await?;
         sqlx::query_as::<_, StudentCommentDto>(
             "SELECT sc.public_id, s.public_id AS student_public_id, s.name AS student_name, t.name AS teacher_name,
                     sc.period_type, sc.period_key, sc.title, sc.comment_date, sc.comment, sc.created_at
@@ -661,7 +836,7 @@ pub async fn list_student_comments(
     Ok(Json(ApiResponse::ok(rows)))
 }
 
-async fn comment_staff_class(
+pub(super) async fn staff_class_in_workspace(
     state: &AppState,
     auth: &AuthContext,
     public_id: &str,
@@ -682,17 +857,92 @@ async fn comment_staff_class(
     .bind(auth.user_id)
     .fetch_optional(&state.db)
     .await?
-    .ok_or_else(|| AppError::Forbidden("Bạn không có quyền nhận xét trong lớp này.".into()))
+    .ok_or_else(|| AppError::Forbidden("Bạn không có quyền quản lý lớp học này.".into()))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct CreateStudentCommentRequest {
     pub student_public_id: String,
-    pub period_type: Option<String>,
-    pub period_key: Option<String>,
-    pub title: Option<String>,
-    pub comment_date: Option<NaiveDate>,
     pub comment: String,
+    #[serde(flatten)]
+    period: CommentPeriod,
+}
+
+#[derive(Debug, Deserialize)]
+struct CommentPeriod {
+    period_type: Option<String>,
+    period_key: Option<String>,
+    title: Option<String>,
+    comment_date: Option<NaiveDate>,
+}
+
+impl CommentPeriod {
+    fn normalized(mut self) -> AppResult<Self> {
+        let period_type = self
+            .period_type
+            .as_deref()
+            .unwrap_or("MONTHLY")
+            .to_ascii_uppercase();
+        let local = Utc::now() + Duration::hours(7);
+        let period_key = self
+            .period_key
+            .take()
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty())
+            .unwrap_or_else(|| local.format("%Y-%m").to_string());
+        self.title = self
+            .title
+            .take()
+            .map(|title| title.trim().to_owned())
+            .filter(|title| !title.is_empty());
+        if !matches!(
+            period_type.as_str(),
+            "WEEKLY" | "MONTHLY" | "MID_TERM" | "END_TERM" | "SEMESTER" | "CUSTOM"
+        ) || period_key.chars().count() > 100
+            || self
+                .title
+                .as_ref()
+                .is_some_and(|title| title.chars().count() > 200)
+        {
+            return Err(AppError::Validation(
+                "Loại kỳ hoặc tiêu đề nhận xét không hợp lệ.".into(),
+            ));
+        }
+        self.period_type = Some(period_type);
+        self.period_key = Some(period_key);
+        self.comment_date = Some(self.comment_date.unwrap_or_else(|| local.date_naive()));
+        Ok(self)
+    }
+}
+
+async fn comment_student(
+    conn: &mut MySqlConnection,
+    class_id: u64,
+    public_id: &str,
+) -> AppResult<Option<u64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT u.id FROM users u
+         JOIN class_members cm ON cm.user_id = u.id AND cm.class_id = ? AND cm.status = 'ACTIVE' AND cm.role = 'STUDENT'
+         WHERE u.public_id = ? LIMIT 1 FOR UPDATE",
+    ).bind(class_id).bind(public_id).fetch_optional(conn).await?)
+}
+
+async fn upsert_comment(
+    conn: &mut MySqlConnection,
+    class: u64,
+    teacher: u64,
+    student: u64,
+    period: &CommentPeriod,
+    comment: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO student_comments (public_id, class_id, student_id, teacher_id, period_type, period_key, title, comment_date, comment, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW()) AS incoming
+         ON DUPLICATE KEY UPDATE teacher_id = incoming.teacher_id, period_type = incoming.period_type,
+            title = incoming.title, comment_date = incoming.comment_date, comment = incoming.comment, updated_at = NOW()",
+    ).bind(new_public_id()).bind(class).bind(student).bind(teacher).bind(&period.period_type)
+     .bind(&period.period_key).bind(&period.title).bind(period.comment_date).bind(comment).execute(conn).await?;
+    Ok(())
 }
 
 pub async fn create_student_comment(
@@ -701,76 +951,34 @@ pub async fn create_student_comment(
     Path(class_pub): Path<String>,
     Json(payload): Json<CreateStudentCommentRequest>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    let class_id = comment_staff_class(&state, &auth, &class_pub).await?;
-    if !is_valid_public_id(&payload.student_public_id) || payload.comment.trim().is_empty() {
+    let class_id = staff_class_in_workspace(&state, &auth, &class_pub).await?;
+    let comment = payload.comment.trim();
+    if !is_valid_public_id(&payload.student_public_id)
+        || comment.is_empty()
+        || comment.chars().count() > 10_000
+    {
         return Err(AppError::Validation(
             "Thiếu học sinh hoặc nội dung nhận xét.".to_string(),
         ));
     }
 
+    let period = payload.period.normalized()?;
     let mut tx = state.db.begin().await?;
-    let student_id: u64 = sqlx::query_scalar(
-        "SELECT u.id FROM users u
-         JOIN class_members cm ON cm.user_id = u.id AND cm.class_id = ? AND cm.status = 'ACTIVE' AND cm.role = 'STUDENT'
-         WHERE u.public_id = ? LIMIT 1 FOR UPDATE",
+    let student_id = comment_student(&mut tx, class_id, &payload.student_public_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy học sinh trong lớp.".into()))?;
+    upsert_comment(
+        &mut tx,
+        class_id,
+        auth.user_id,
+        student_id,
+        &period,
+        comment,
     )
-    .bind(class_id)
-    .bind(&payload.student_public_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Không tìm thấy học sinh trong lớp.".to_string()))?;
-
-    let c_pub = new_public_id();
-    let p_type = payload
-        .period_type
-        .as_deref()
-        .unwrap_or("MONTHLY")
-        .to_ascii_uppercase();
-    let p_key = payload
-        .period_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .unwrap_or_else(|| Utc::now().format("%Y-%m").to_string());
-    let comment = payload.comment.trim();
-    let title = payload
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if !matches!(
-        p_type.as_str(),
-        "WEEKLY" | "MONTHLY" | "MID_TERM" | "END_TERM" | "SEMESTER" | "CUSTOM"
-    ) || p_key.chars().count() > 100
-        || title.is_some_and(|value| value.chars().count() > 200)
-        || comment.chars().count() > 10_000
-    {
-        return Err(AppError::Validation(
-            "Loại kỳ hoặc độ dài nội dung nhận xét không hợp lệ.".into(),
-        ));
-    }
-
-    sqlx::query(
-        "INSERT INTO student_comments (public_id, class_id, student_id, teacher_id, period_type, period_key, title, comment_date, comment, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_DATE()), ?, NOW(), NOW()) AS incoming
-         ON DUPLICATE KEY UPDATE teacher_id = incoming.teacher_id, period_type = incoming.period_type,
-            title = incoming.title, comment_date = incoming.comment_date, comment = incoming.comment, updated_at = NOW()",
-    )
-    .bind(&c_pub)
-    .bind(class_id)
-    .bind(student_id)
-    .bind(auth.user_id)
-    .bind(&p_type)
-    .bind(&p_key)
-    .bind(title)
-    .bind(payload.comment_date)
-    .bind(comment)
-    .execute(&mut *tx)
     .await?;
     let public_id: String = sqlx::query_scalar(
         "SELECT public_id FROM student_comments WHERE class_id = ? AND student_id = ? AND period_key = ?",
-    ).bind(class_id).bind(student_id).bind(p_key).fetch_one(&mut *tx).await?;
+    ).bind(class_id).bind(student_id).bind(&period.period_key).fetch_one(&mut *tx).await?;
     tx.commit().await?;
 
     record_audit(
@@ -786,6 +994,104 @@ pub async fn create_student_comment(
     .await;
 
     Ok(Json(ApiResponse::ok(json!({ "public_id": public_id }))))
+}
+
+#[derive(Deserialize)]
+struct BulkComment {
+    student_public_id: String,
+    comment: String,
+}
+
+#[derive(Deserialize)]
+struct BulkComments {
+    #[serde(flatten)]
+    period: CommentPeriod,
+    comments: Vec<BulkComment>,
+}
+
+async fn save_comments_bulk(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class): Path<String>,
+    Json(payload): Json<BulkComments>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    let class_id = staff_class_in_workspace(&state, &auth, &class).await?;
+    let period = payload.period.normalized()?;
+    if payload.comments.is_empty()
+        || payload.comments.len() > 500
+        || payload
+            .comments
+            .iter()
+            .any(|item| item.comment.chars().count() > 10_000)
+    {
+        return Err(AppError::Validation(
+            "Chọn từ 1 đến 500 nhận xét hợp lệ.".into(),
+        ));
+    }
+    let entries: BTreeMap<_, _> = payload
+        .comments
+        .iter()
+        .map(|item| (item.student_public_id.as_str(), item.comment.trim()))
+        .collect();
+    let mut tx = state.db.begin().await?;
+    let mut saved = 0;
+    for (student, comment) in entries {
+        if is_valid_public_id(student)
+            && let Some(student_id) = comment_student(&mut tx, class_id, student).await?
+        {
+            upsert_comment(
+                &mut tx,
+                class_id,
+                auth.user_id,
+                student_id,
+                &period,
+                comment,
+            )
+            .await?;
+            saved += 1;
+        }
+    }
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "STUDENT_COMMENT_BULK_SAVED",
+        Some("class"),
+        Some(class_id),
+        json!({"saved_count":saved}),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(
+        json!({"saved_count":saved, "period_key":period.period_key}),
+    )))
+}
+
+async fn comment_history(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, student)): Path<(String, String)>,
+) -> AppResult<impl IntoResponse> {
+    let class_id = staff_class_in_workspace(&state, &auth, &class).await?;
+    if !is_valid_public_id(&student) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy học sinh trong lớp.".into(),
+        ));
+    }
+    let rows = sqlx::query_as::<_, StudentCommentDto>(
+        "SELECT sc.public_id, s.public_id AS student_public_id, s.name AS student_name, t.name AS teacher_name,
+                sc.period_type, sc.period_key, sc.title, sc.comment_date, sc.comment, sc.created_at
+         FROM class_members m JOIN users s ON s.id = m.user_id
+         JOIN student_comments sc ON sc.class_id = m.class_id AND sc.student_id = m.user_id
+         JOIN users t ON t.id = sc.teacher_id
+         WHERE m.class_id = ? AND s.public_id = ? AND m.status = 'ACTIVE' AND m.role = 'STUDENT'
+         ORDER BY sc.comment_date DESC, sc.id DESC",
+    ).bind(class_id).bind(&student).fetch_all(&state.db).await?;
+    Ok((
+        [(CACHE_CONTROL, "private, no-store")],
+        Json(ApiResponse::ok(rows)),
+    ))
 }
 
 pub async fn class_learning_summary(

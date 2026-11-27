@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use utoipa::ToSchema;
 
+pub(crate) mod objects;
 mod sync;
 
 const CALLBACK_PATH: &str = "/auth/google/drive/callback";

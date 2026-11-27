@@ -15,6 +15,7 @@ interface Item {
   title: string
   description: string | null
   expected_completion_date: string | null
+  is_active: boolean
   my_status: string | null
   my_score: string | null
   my_feedback: string | null
@@ -44,6 +45,8 @@ const phaseTitle = ref('')
 const editingPhase = ref('')
 const phaseDraft = ref({ title: '', expected_completion_date: '', note: '' })
 const newItem = ref({ phase: '', title: '', description: '', date: '', everyone: true, students: [] as string[] })
+const editingItem = ref('')
+const itemDraft = ref({ title: '', description: '', date: '', active: true, syncRoster: false, students: [] as string[] })
 const evaluation = ref({ status: 'NOT_ASSESSED', score: '', feedback: '', published: true })
 const busy = ref(false)
 const error = ref('')
@@ -167,6 +170,72 @@ function saveItem() {
   })
 }
 
+function phaseItems(phase: string) {
+  return items.value.filter(row => row.phase_public_id === phase)
+}
+
+function editItem(item: Item) {
+  return run(async () => {
+    const assigned = await apiRequest<Student[]>(`${url.value}/sub-items/${item.public_id}/students`)
+    itemDraft.value = {
+      title: item.title,
+      description: item.description ?? '',
+      date: item.expected_completion_date ?? '',
+      active: item.is_active,
+      syncRoster: false,
+      students: assigned.map(student => student.public_id),
+    }
+    editingItem.value = item.public_id
+  })
+}
+
+function updateItem(item: Item) {
+  return run(async () => {
+    const draft = itemDraft.value
+    await apiRequest(`${url.value}/sub-items/${item.public_id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: draft.title,
+        description: draft.description,
+        expected_completion_date: draft.date || null,
+        is_active: draft.active,
+        student_public_ids: draft.syncRoster ? draft.students : undefined,
+      }),
+    })
+    await loadItems()
+    if (opened.value === item.public_id) {
+      if (!draft.active) opened.value = ''
+      else await loadRoster(item.public_id)
+    }
+    editingItem.value = ''
+    message.value = 'Đã sửa mục học.'
+  })
+}
+
+function duplicateItem(item: Item) {
+  return run(async () => {
+    await apiRequest(`${url.value}/sub-items/${item.public_id}/duplicate`, { method: 'POST' })
+    await loadItems()
+    message.value = 'Đã nhân bản mục học.'
+  })
+}
+
+function moveItem(item: Item, offset: -1 | 1) {
+  return run(async () => {
+    const ordered = phaseItems(item.phase_public_id)
+    const index = ordered.findIndex(current => current.public_id === item.public_id)
+    if (index < 0 || !ordered[index + offset]) return
+    ordered.splice(index, 1)
+    ordered.splice(index + offset, 0, item)
+    await apiRequest(`${url.value}/phases/${item.phase_public_id}/sub-items/reorder`, {
+      method: 'PATCH',
+      body: JSON.stringify({ public_ids: ordered.map(current => current.public_id) }),
+    })
+    await loadItems()
+    message.value = 'Đã cập nhật thứ tự mục học.'
+  })
+}
+
 async function loadRoster(id: string) {
   roster.value = await apiRequest<Student[]>(`${url.value}/sub-items/${id}/students`)
 }
@@ -277,12 +346,35 @@ function saveEvaluation(id: string) {
         <button :class="button" :disabled="busy || (!newItem.everyone && !newItem.students.length)">Lưu và giao mục</button>
         <button type="button" :class="button" :disabled="busy" class="ml-2" @click="startItem('')">Hủy</button>
       </form>
-      <div v-for="item in items.filter(row => row.phase_public_id === phase.public_id)" :key="item.public_id" class="space-y-2 rounded-lg border p-3 text-sm">
-        <h4 class="font-semibold">{{ item.title }}</h4>
+      <div v-for="(item, index) in phaseItems(phase.public_id)" :key="item.public_id" class="space-y-2 rounded-lg border p-3 text-sm">
+        <h4 class="break-words font-semibold">{{ item.title }} <span v-if="!item.is_active" class="rounded bg-slate-100 px-2 py-1 text-xs">Đã ẩn</span></h4>
         <p v-if="item.description" class="whitespace-pre-wrap text-slate-700">{{ item.description }}</p>
         <p v-if="item.expected_completion_date">Hạn dự kiến · <time :datetime="item.expected_completion_date">{{ item.expected_completion_date.split('-').reverse().join('/') }}</time></p>
         <template v-if="staff">
-          <button type="button" :class="button" :disabled="busy" :aria-expanded="opened === item.public_id" @click="openRoster(item.public_id)">Đánh giá học sinh</button>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" :class="button" :disabled="busy" @click="editItem(item)">Sửa mục học</button>
+            <button type="button" :class="button" :disabled="busy" @click="duplicateItem(item)">Nhân bản</button>
+            <button type="button" :class="button" :disabled="busy || index === 0" @click="moveItem(item, -1)">Chuyển mục lên</button>
+            <button type="button" :class="button" :disabled="busy || index === phaseItems(phase.public_id).length - 1" @click="moveItem(item, 1)">Chuyển mục xuống</button>
+            <button v-if="item.is_active" type="button" :class="button" :disabled="busy" :aria-expanded="opened === item.public_id" @click="openRoster(item.public_id)">Đánh giá học sinh</button>
+          </div>
+          <form v-if="editingItem === item.public_id" class="space-y-2 rounded-lg border p-3" @submit.prevent="updateItem(item)">
+            <label class="block">Tên mục học <input v-model="itemDraft.title" :class="input" required minlength="2" maxlength="255" /></label>
+            <label class="block">Mô tả <textarea v-model="itemDraft.description" :class="input" maxlength="2000" /></label>
+            <label class="block">Hạn dự kiến <input v-model="itemDraft.date" :class="input" type="date" /></label>
+            <label class="flex min-h-[44px] items-center gap-2"><input v-model="itemDraft.active" type="checkbox" /> Hiện với học sinh</label>
+            <label class="flex min-h-[44px] items-center gap-2"><input v-model="itemDraft.syncRoster" type="checkbox" /> Sửa danh sách học sinh được giao</label>
+            <fieldset v-if="itemDraft.syncRoster">
+              <legend>Học sinh được giao</legend>
+              <label v-for="member in props.roster.filter(row => row.role === 'STUDENT' && row.status === 'ACTIVE')" :key="member.user_public_id" class="flex min-h-[44px] items-center gap-2">
+                <input v-model="itemDraft.students" type="checkbox" :value="member.user_public_id" /> {{ member.name }}
+              </label>
+            </fieldset>
+            <div class="flex flex-wrap gap-2">
+              <button :class="button" :disabled="busy">Lưu mục học</button>
+              <button type="button" :class="button" @click="editingItem = ''">Hủy</button>
+            </div>
+          </form>
           <div v-if="opened === item.public_id" class="space-y-2">
             <p v-if="!roster.length" class="text-slate-600">Chưa có học sinh đang học được giao mục này.</p>
             <div v-for="student in roster" :key="student.public_id" class="border-t py-2">

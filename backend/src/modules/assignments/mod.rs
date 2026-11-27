@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 use validator::Validate;
 
 mod essays;
-mod file_validation;
+pub(crate) mod file_validation;
 mod files;
 mod publications;
 mod submission;

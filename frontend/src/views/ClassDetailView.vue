@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import ClassAssignments from '../components/ClassAssignments.vue'
+import ClassCommentPeriod from '../components/ClassCommentPeriod.vue'
 import ClassFeed from '../components/ClassFeed.vue'
 import ClassGradebook from '../components/ClassGradebook.vue'
+import ClassInvitationPanel from '../components/ClassInvitationPanel.vue'
 import ClassMaterials from '../components/ClassMaterials.vue'
 import ClassRoadmap, { type RoadmapPhase } from '../components/ClassRoadmap.vue'
 import { useAuthStore } from '../stores/auth'
@@ -47,6 +49,13 @@ interface QuizAssignItem {
   close_at: string | null
 }
 
+interface EssayItem {
+  public_id: string
+  title: string
+  status: 'DRAFT' | 'PUBLISHED' | 'CLOSED'
+  due_at: string | null
+}
+
 const dateTimeFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' })
 
 const route = useRoute()
@@ -55,7 +64,7 @@ const classPublicId = String(route.params.publicId || '')
 
 const isTeacher = computed(() => auth.user?.active_workspace_role === 'teacher')
 const activeTab = ref<'feed' | 'lessons' | 'resources' | 'assignments' | 'quizzes' | 'roadmap' | 'comments' | 'manage' | 'gradebook'>(
-  route.query.tab === 'assignments' ? 'assignments' : 'feed',
+  route.query.tab === 'assignments' || route.query.tab === 'quizzes' ? route.query.tab : 'feed',
 )
 
 const classroom = ref<ClassItem | null>(null)
@@ -63,11 +72,22 @@ const phases = ref<RoadmapPhase[]>([])
 const materialCounts = ref({ lessons: 0, resources: 0 })
 const assignmentCount = ref(0)
 const quizAssignments = ref<QuizAssignItem[]>([])
+const essayTests = ref<EssayItem[]>([])
+const examError = ref('')
+const examLoading = ref(false)
+const essayStatuses = { DRAFT: 'Bản nháp', PUBLISHED: 'Đã công bố', CLOSED: 'Đã đóng' }
 const comments = ref<StudentComment[]>([])
 const members = ref<MemberItem[]>([])
+const activeStudents = computed(() => members.value.filter(member => member.role === 'STUDENT' && member.status === 'ACTIVE'))
 const joinRequests = ref<JoinReqItem[]>([])
-const inviteToken = ref<string | null>(null)
-const inviteMode = ref('REQUIRE_APPROVAL')
+const memberSearch = ref('')
+const memberRole = ref('')
+const activeMemberCount = computed(() => members.value.filter(member => member.status === 'ACTIVE').length)
+const roles: Record<string, string> = { OWNER: 'Chủ lớp', TEACHER: 'Giáo viên', ASSISTANT: 'Trợ giảng', STUDENT: 'Học sinh' }
+const searchText = (value: string) => value.trim().toLocaleLowerCase('vi').normalize('NFD').replace(/\p{Diacritic}/gu, '').replaceAll('đ', 'd')
+const filteredMembers = computed(() => members.value.filter(member =>
+  (!memberRole.value || member.role === memberRole.value) && searchText(member.name).includes(searchText(memberSearch.value)),
+))
 const managing = ref(false)
 const memberNotice = ref('')
 
@@ -84,6 +104,8 @@ const error = ref<string | null>(null)
 const loadError = ref('')
 const editDialog = ref<HTMLDialogElement>()
 const sectionsDialog = ref<HTMLDialogElement>()
+const addContentDialog = ref<HTMLDialogElement>()
+const classMaterials = ref<InstanceType<typeof ClassMaterials>>()
 const editForm = ref({ name: '', subject: '', grade: '', school_year: '', description: '' })
 const editError = ref('')
 const savingClass = ref(false)
@@ -98,8 +120,8 @@ const sections = computed(() => ([
   { key: 'lessons', title: 'Bài giảng', count: materialCounts.value.lessons },
   { key: 'resources', title: 'Tài liệu', count: materialCounts.value.resources },
   { key: 'assignments', title: 'Bài tập', count: assignmentCount.value },
-  { key: 'quizzes', title: 'Kiểm tra', count: quizAssignments.value.length },
-  { key: 'manage', title: 'Thành viên', count: members.value.length, teacherOnly: true },
+  { key: 'quizzes', title: 'Kiểm tra', count: quizAssignments.value.length + essayTests.value.length },
+  { key: 'manage', title: 'Thành viên', count: activeMemberCount.value, teacherOnly: true },
   { key: 'gradebook', title: 'Bảng điểm', teacherOnly: true },
   { key: 'comments', title: 'Nhận xét' },
 ] as const).filter(section => !('teacherOnly' in section) || isTeacher.value))
@@ -121,6 +143,15 @@ function selectSection(section: typeof activeTab.value) {
   activeTab.value = section
   sectionsDialog.value?.close()
   document.getElementById(`class-section-${section}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+async function addContent(section: 'roadmap' | 'lessons' | 'resources' | 'quizzes') {
+  addContentDialog.value?.close()
+  selectSection(section)
+  await nextTick()
+  if (section === 'roadmap') document.getElementById('roadmap-phase-title')?.focus()
+  if (section === 'lessons') classMaterials.value?.createLesson()
+  if (section === 'resources') classMaterials.value?.openUpload()
 }
 
 function openEdit() {
@@ -158,28 +189,41 @@ async function loadAll() {
     loadError.value = err instanceof Error ? err.message : 'Không thể tải lớp học.'
     return
   }
-  const [r, qa] = await Promise.all([
+  const [r] = await Promise.all([
     apiRequest<RoadmapPhase[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/roadmap`).catch(() => []),
-    apiRequest<QuizAssignItem[]>(`/api/v1/quiz-assignments?class_public_id=${encodeURIComponent(classPublicId)}`).catch(() => []),
+    loadAssessments(),
     loadComments(),
   ])
   phases.value = r
-  quizAssignments.value = qa
 
   if (isTeacher.value) {
-    const [mem, reqs, inv] = await Promise.all([
+    const [mem, reqs] = await Promise.all([
       apiRequest<MemberItem[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/members`).catch(() => []),
       apiRequest<JoinReqItem[]>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/join-requests`).catch(() => []),
-      apiRequest<{ invitation: { token: string } | null }>(`/api/v1/classes/${encodeURIComponent(classPublicId)}/invite`).catch(() => ({ invitation: null }))
     ])
     members.value = mem
     joinRequests.value = reqs
-    inviteToken.value = inv.invitation?.token || null
   }
 }
 
 onMounted(loadAll)
 onUnmounted(() => clearTimeout(copyTimeout))
+
+async function loadAssessments() {
+  examLoading.value = true
+  examError.value = ''
+  const filter = `class_public_id=${encodeURIComponent(classPublicId)}`
+  const [quizzes, essays] = await Promise.allSettled([
+    apiRequest<QuizAssignItem[]>(`/api/v1/quiz-assignments?${filter}`),
+    isTeacher.value ? apiRequest<{ essay: EssayItem }[]>(`/api/v1/essay-assessments?${filter}`) : Promise.resolve([]),
+  ])
+  if (quizzes.status === 'fulfilled') quizAssignments.value = quizzes.value
+  if (essays.status === 'fulfilled') essayTests.value = essays.value.map(item => item.essay)
+  if (quizzes.status === 'rejected' || essays.status === 'rejected') {
+    examError.value = 'Không thể tải đầy đủ bài kiểm tra của lớp.'
+  }
+  examLoading.value = false
+}
 
 async function loadComments() {
   commentsLoading.value = true
@@ -224,22 +268,6 @@ async function submitComment() {
     commentError.value = cause instanceof Error ? cause.message : 'Không thể lưu nhận xét.'
   } finally {
     commentBusy.value = false
-  }
-}
-
-async function regenInvite() {
-  managing.value = true
-  error.value = null
-  try {
-    const res = await apiRequest<{ token: string }>(
-      `/api/v1/classes/${encodeURIComponent(classPublicId)}/invite/regenerate`,
-      { method: 'POST', body: JSON.stringify({ approval_mode: inviteMode.value }) }
-    )
-    inviteToken.value = res.token
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Không thể tạo liên kết mời.'
-  } finally {
-    managing.value = false
   }
 }
 
@@ -317,6 +345,7 @@ async function removeMember(member: MemberItem) {
           <div v-if="canUpdate" class="flex flex-wrap gap-2.5">
             <button type="button" class="min-h-[44px] rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800" @click="selectSection('manage')">Chia sẻ lớp học</button>
             <button type="button" aria-haspopup="dialog" class="min-h-[44px] rounded-xl bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50" @click="openEdit">Cập nhật lớp</button>
+            <button type="button" aria-haspopup="dialog" class="min-h-[44px] rounded-xl bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50" @click="addContentDialog?.showModal()">Thêm nội dung</button>
           </div>
         </div>
       </header>
@@ -333,6 +362,20 @@ async function removeMember(member: MemberItem) {
       </div>
 
       <div v-if="error" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ error }}</div>
+
+      <dialog ref="addContentDialog" aria-labelledby="add-class-content-title" class="class-detail-dialog max-w-sm rounded-2xl bg-white p-5 shadow-xl">
+        <div class="flex items-center justify-between gap-3">
+          <h2 id="add-class-content-title" class="font-bold text-slate-900">Thêm nội dung vào lớp</h2>
+          <button type="button" class="min-h-[44px] px-2 text-sm font-semibold" @click="addContentDialog?.close()">Đóng</button>
+        </div>
+        <div class="mt-2 grid gap-2">
+          <button type="button" class="min-h-[44px] rounded-lg bg-slate-50 px-3 text-left text-sm font-semibold" @click="addContent('roadmap')">Thêm giai đoạn lộ trình</button>
+          <button type="button" class="min-h-[44px] rounded-lg bg-slate-50 px-3 text-left text-sm font-semibold" @click="addContent('lessons')">Tạo bài giảng</button>
+          <button type="button" class="min-h-[44px] rounded-lg bg-slate-50 px-3 text-left text-sm font-semibold" @click="addContent('resources')">Tải tài liệu</button>
+          <RouterLink :to="{ path: '/teacher/assignments', query: { class: classPublicId, create: '1' } }" class="flex min-h-[44px] items-center rounded-lg bg-slate-50 px-3 text-sm font-semibold">Tạo bài tập</RouterLink>
+          <button type="button" class="min-h-[44px] rounded-lg bg-slate-50 px-3 text-left text-sm font-semibold" @click="addContent('quizzes')">Giao bài kiểm tra</button>
+        </div>
+      </dialog>
 
       <nav aria-label="Chuyên mục lớp học" class="flex items-start gap-1 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
         <div class="flex min-w-0 flex-1 gap-2 overflow-x-auto pb-1">
@@ -377,7 +420,7 @@ async function removeMember(member: MemberItem) {
 
       <ClassFeed v-show="activeTab === 'feed'" :endpoint="classEndpoint + '/feed'" />
 
-      <ClassMaterials v-show="activeTab === 'lessons' || activeTab === 'resources'" :endpoint="classEndpoint"
+      <ClassMaterials v-show="activeTab === 'lessons' || activeTab === 'resources'" ref="classMaterials" :endpoint="classEndpoint"
         :mode="activeTab === 'resources' ? 'resources' : 'lessons'" :staff="canUpdate"
         :visible="activeTab === 'lessons' || activeTab === 'resources'"
         @counts="(lessons, resources) => materialCounts = { lessons, resources }" />
@@ -387,8 +430,21 @@ async function removeMember(member: MemberItem) {
       <ClassGradebook v-if="activeTab === 'gradebook' && isTeacher" :class-id="classPublicId" />
 
       <!-- Quizzes -->
-      <section v-else-if="activeTab === 'quizzes'" class="space-y-3">
-        <div v-if="quizAssignments.length === 0" class="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">Lớp chưa có bài kiểm tra nào.</div>
+      <section v-else-if="activeTab === 'quizzes'" class="space-y-3" :aria-busy="examLoading">
+        <div v-if="canUpdate" class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-4">
+          <h2 class="font-bold text-slate-900">Kiểm tra của lớp học</h2>
+          <div class="flex flex-wrap gap-2">
+            <RouterLink :to="{ path: '/teacher/quizzes', query: { class: classPublicId } }" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Chọn từ đề có sẵn</RouterLink>
+            <RouterLink :to="{ path: '/teacher/exam-import', query: { class: classPublicId } }" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Tạo từ file</RouterLink>
+            <RouterLink :to="{ path: '/teacher/essay-assessments', query: { class: classPublicId, create: '1' } }" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Tạo bài nộp file</RouterLink>
+          </div>
+        </div>
+        <p v-if="examError" role="alert" class="text-sm text-red-700">
+          {{ examError }}
+          <button type="button" class="min-h-[44px] px-2 font-semibold underline" @click="loadAssessments">Thử lại</button>
+        </p>
+        <p v-else-if="examLoading" role="status" class="text-sm text-slate-600">Đang tải bài kiểm tra…</p>
+        <div v-else-if="quizAssignments.length + essayTests.length === 0" class="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">Lớp chưa có bài kiểm tra nào.</div>
         <article v-for="qa in quizAssignments" :key="qa.public_id" class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div>
             <h3 class="font-bold text-slate-900">{{ qa.quiz_title }}</h3>
@@ -407,6 +463,16 @@ async function removeMember(member: MemberItem) {
             Làm bài thi
           </router-link>
         </article>
+        <article v-for="essay in essayTests" :key="essay.public_id" class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div>
+            <h3 class="break-words font-bold text-slate-900">{{ essay.title }}</h3>
+            <p class="mt-1 text-xs text-slate-600">Tự luận nộp file · {{ essayStatuses[essay.status] || essay.status }}</p>
+            <p v-if="essay.due_at" class="text-xs text-slate-600">Hạn nộp {{ dateTimeFormat.format(new Date(essay.due_at)) }}</p>
+          </div>
+          <RouterLink :to="{ path: '/teacher/essay-assessments', query: { class: classPublicId, essay: essay.public_id } }" class="inline-flex min-h-[44px] items-center rounded-xl border border-blue-600 px-4 text-sm font-semibold text-blue-700">
+            Bài nộp &amp; chấm điểm
+          </RouterLink>
+        </article>
       </section>
 
       <!-- Roadmap -->
@@ -415,6 +481,7 @@ async function removeMember(member: MemberItem) {
 
       <!-- Comments -->
       <section v-else-if="activeTab === 'comments'" class="space-y-4">
+        <ClassCommentPeriod v-if="canUpdate" :endpoint="classEndpoint" :class-name="classroom.name" :students="activeStudents" :comments="comments" @saved="loadComments" />
         <form v-if="canUpdate" class="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-2" @submit.prevent="submitComment">
           <h2 class="font-bold sm:col-span-2">Nhận xét học sinh</h2>
           <label class="grid gap-1 text-sm">Học sinh
@@ -457,24 +524,7 @@ async function removeMember(member: MemberItem) {
 
       <!-- Teacher Members & Invite -->
       <section v-else-if="activeTab === 'manage' && isTeacher" class="space-y-6">
-        <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 class="font-bold text-slate-900">Liên kết mời lớp học (/j/...)</h2>
-              <p v-if="inviteToken" class="mt-1 break-all font-mono text-xs text-blue-700">/j/{{ inviteToken }}</p>
-              <p v-else class="mt-1 text-xs text-slate-500">Chưa tạo liên kết mời chủ động.</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <select v-model="inviteMode" aria-label="Chế độ duyệt liên kết mời" class="min-h-[44px] rounded-lg border px-2 text-sm">
-                <option value="REQUIRE_APPROVAL">Giáo viên duyệt</option>
-                <option value="AUTO_APPROVE">Tự động duyệt</option>
-              </select>
-              <button type="button" :disabled="managing" class="min-h-[44px] rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white" @click="regenInvite">
-                Tạo / Xoay vòng link mời
-              </button>
-            </div>
-          </div>
-        </div>
+        <ClassInvitationPanel v-if="canUpdate" :endpoint="classEndpoint" :join-policy="classroom.join_policy" />
 
         <div v-if="joinRequests.length > 0" class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 class="mb-3 font-bold text-slate-900">Yêu cầu tham gia ({{ joinRequests.filter((r) => r.status === 'PENDING').length }} chờ duyệt)</h2>
@@ -488,13 +538,25 @@ async function removeMember(member: MemberItem) {
         </div>
 
         <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 class="mb-3 font-bold text-slate-900">Thành viên lớp ({{ members.length }})</h2>
+          <h2 class="mb-3 font-bold text-slate-900">Thành viên lớp ({{ activeMemberCount }})</h2>
+          <div class="mb-3 grid gap-2 sm:grid-cols-2">
+            <label class="text-sm">Tìm thành viên
+              <input v-model="memberSearch" type="search" class="block min-h-[44px] w-full rounded-lg border px-2" />
+            </label>
+            <label class="text-sm">Vai trò
+              <select v-model="memberRole" class="block min-h-[44px] w-full rounded-lg border px-2">
+                <option value="">Tất cả vai trò</option>
+                <option v-for="(roleLabel, role) in roles" :key="role" :value="role">{{ roleLabel }}</option>
+              </select>
+            </label>
+          </div>
           <p v-if="memberNotice" role="status" class="mb-2 text-sm text-emerald-800">{{ memberNotice }}</p>
+          <p v-if="!filteredMembers.length" class="text-sm text-slate-600">Không tìm thấy thành viên.</p>
           <div class="divide-y divide-slate-100 text-sm">
-            <div v-for="m in members" :key="m.user_public_id" class="flex flex-wrap items-center justify-between gap-2 py-2">
+            <div v-for="m in filteredMembers" :key="m.user_public_id" class="flex flex-wrap items-center justify-between gap-2 py-2">
               <span class="font-medium text-slate-900">{{ m.name }}</span>
               <div class="flex flex-wrap items-center gap-2">
-                <span class="rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">{{ m.role }} · {{ m.status }}</span>
+                <span class="rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">{{ roles[m.role] || m.role }} · {{ m.status === 'ACTIVE' ? 'Đang hoạt động' : 'Chờ duyệt' }}</span>
                 <button v-if="canUpdate && m.role === 'STUDENT' && m.status === 'ACTIVE'" type="button" :disabled="managing"
                   :aria-label="`Xóa ${m.name} khỏi lớp`" class="min-h-[44px] rounded-lg border px-3 text-xs font-semibold text-red-700"
                   @click="removeMember(m)">Xóa khỏi lớp</button>

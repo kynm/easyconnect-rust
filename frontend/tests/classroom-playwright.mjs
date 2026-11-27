@@ -54,6 +54,19 @@ try {
       errors.push(`${response.status()} ${url.pathname}`)
     }
   })
+  await page.goto(`/teacher/classes/${classroom.public_id}`)
+  await page.locator('#class-section-manage').click()
+  await page.getByRole('button', { name: 'Tạo liên kết mời', exact: true }).click()
+  await page.getByRole('img', { name: 'Mã QR của liên kết mời lớp' }).waitFor()
+  const invitationPath = `/api/v1/classes/${classroom.public_id}/invite`
+  const before = (await (await teacher.request.get(invitationPath)).json()).data.invitation
+  await page.getByLabel('Số thành viên tối đa').fill('50')
+  await page.getByRole('button', { name: 'Lưu cấu hình' }).click()
+  await page.getByText('Đã lưu cấu hình liên kết mời.').waitFor()
+  const after = (await (await teacher.request.get(invitationPath)).json()).data.invitation
+  assert.equal(after.max_members, 50)
+  assert.ok(after.token === before.token, 'saving settings keeps the shared link')
+  console.log('PASS invite QR and settings without rotating the link')
   const panels = {
     feed: () => page.getByRole('heading', { name: 'Bài viết trên bảng tin' }),
     roadmap: () => page.getByLabel('Tên giai đoạn'),

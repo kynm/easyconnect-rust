@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import { apiRequest, apiUpload } from '../services/api'
 
@@ -12,6 +12,7 @@ const questionTypes = {
   SHORT_ANSWER: 'Trả lời ngắn',
   ESSAY: 'Tự luận',
 }
+const route = useRoute()
 
 interface Question {
   content: string
@@ -217,7 +218,9 @@ function moveQuestion(questions: Question[], index: number, offset: number) {
           <h2 class="break-all font-bold">{{ activeDraft.source_name }}</h2>
           <button type="button" :class="button" :disabled="busy" @click="exportJson">Tải JSON</button>
         </div>
-        <RouterLink v-if="activeDraft.result?.quiz_public_id" to="/teacher/quizzes" class="text-sm font-semibold text-blue-700 underline">Mở danh sách đề thi</RouterLink>
+        <RouterLink v-if="activeDraft.result?.quiz_public_id"
+          :to="{ path: '/teacher/quizzes', query: { class: route.query.class, quiz: activeDraft.result.quiz_public_id } }"
+          class="text-sm font-semibold text-blue-700 underline">Mở danh sách đề thi</RouterLink>
         <ul v-if="activeDraft.draft.warnings?.length" class="list-disc rounded-lg bg-amber-50 py-2 pl-8 pr-3 text-sm text-amber-900">
           <li v-for="(warning, index) in activeDraft.draft.warnings" :key="index">{{ warning }}</li>
         </ul>

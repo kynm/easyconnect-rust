@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import { apiRequest, type ClassItem } from '../services/api'
 
@@ -17,6 +18,8 @@ const scorePolicy = ref('IMMEDIATELY')
 const answerPolicy = ref('IMMEDIATELY')
 const msg = ref<string | null>(null)
 const err = ref<string | null>(null)
+const route = useRoute()
+const classId = typeof route.query.class === 'string' ? route.query.class : ''
 
 async function loadAll() {
   const [qz, q, c] = await Promise.all([
@@ -29,7 +32,14 @@ async function loadAll() {
   classes.value = c
 }
 
-onMounted(loadAll)
+onMounted(async () => {
+  await loadAll()
+  if (classes.value.some(row => row.public_id === classId)) assignForm.value.class_public_id = classId
+  const quizId = route.query.quiz
+  if (typeof quizId === 'string' && quizzes.value.some(row => row.public_id === quizId)) {
+    assignForm.value.quiz_public_id = quizId
+  }
+})
 
 async function createQuiz() {
   err.value = null
@@ -80,10 +90,11 @@ async function assignToClass() {
     <div class="space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h1 class="text-2xl font-extrabold text-slate-900">Đề kiểm tra &amp; Giao đề</h1>
-        <router-link to="/teacher/exam-import" class="inline-flex min-h-[44px] items-center rounded-xl border border-blue-600 px-4 text-sm font-semibold text-blue-600">
+        <router-link :to="{ path: '/teacher/exam-import', query: classId ? { class: classId } : {} }" class="inline-flex min-h-[44px] items-center rounded-xl border border-blue-600 px-4 text-sm font-semibold text-blue-600">
           + Nhập đề thông minh
         </router-link>
       </div>
+      <RouterLink v-if="assignForm.class_public_id === classId && classId" :to="{ path: `/teacher/classes/${encodeURIComponent(classId)}`, query: { tab: 'quizzes' } }" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Về bài kiểm tra của lớp</RouterLink>
 
       <div v-if="msg" class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{{ msg }}</div>
       <div v-if="err" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ err }}</div>

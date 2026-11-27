@@ -1,10 +1,11 @@
 use super::files::{self, IncomingFile, PendingFiles};
+use super::publications::AssignmentFilter;
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
 use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
-use axum::extract::{DefaultBodyLimit, Multipart, Path, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, header::CACHE_CONTROL};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -303,19 +304,28 @@ struct EssayListRow {
     attachments: Option<DbJson<Vec<Attachment>>>,
 }
 
-async fn list(State(state): State<AppState>, auth: AuthContext) -> AppResult<impl IntoResponse> {
+async fn list(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(filter): Query<AssignmentFilter>,
+) -> AppResult<impl IntoResponse> {
     auth.require_role("teacher")?;
+    let class = filter.class_public_id.as_deref();
+    if class.is_some_and(|id| !is_valid_public_id(id)) {
+        return Err(AppError::NotFound("Không tìm thấy lớp học.".into()));
+    }
     let rows = sqlx::query_as::<_, EssayListRow>(
         "SELECT ap.public_id, c.name AS class_name, a.title, ap.status, a.max_score,
                 ap.open_at, ap.due_at, a.owner_teacher_id = ? AS can_manage, a.attachments
          FROM assignment_publications ap JOIN assignments a ON a.id = ap.assignment_id
          JOIN classes c ON c.id = ap.class_id WHERE a.type = 'ESSAY'
+           AND (? IS NULL OR c.public_id = ?)
            AND (c.workspace_id IS NULL OR c.workspace_id = ?)
            AND (c.owner_teacher_id = ? OR EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id
                 AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')))
          ORDER BY ap.created_at DESC, ap.public_id DESC",
     )
-    .bind(auth.user_id).bind(auth.active_workspace_id).bind(auth.user_id).bind(auth.user_id)
+    .bind(auth.user_id).bind(class).bind(class).bind(auth.active_workspace_id).bind(auth.user_id).bind(auth.user_id)
     .fetch_all(&state.db).await?;
     let data: Vec<Value> = rows
         .into_iter()

@@ -6,7 +6,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use easyconnect_server::app::{AppState, build_router};
 use easyconnect_server::config::AppConfig;
 use easyconnect_server::database;
-use easyconnect_server::shared::AppMetrics;
+use easyconnect_server::shared::{AppMetrics, new_public_id};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -21,7 +21,10 @@ async fn setup_app_with_db() -> Option<(axum::Router, sqlx::MySqlPool)> {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let db_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "mysql://root:@127.0.0.1:3306/easyconnect_rust_staging".to_string());
-    let config = Arc::new(AppConfig::for_testing(db_url));
+    let mut config = AppConfig::for_testing(db_url);
+    config.token_encryption_key =
+        Some(base64::engine::general_purpose::STANDARD.encode([53_u8; 32]));
+    let config = Arc::new(config);
     let db = database::create_pool(&config).await.ok()?;
     database::run_migrations(&db).await.ok()?;
     let app = build_router(AppState {
@@ -79,11 +82,12 @@ async fn assignment_request(
         )
         .await
         .unwrap();
-    let diagnostic = if path.starts_with("/api/classes/") {
-        "/api/classes/{token}/join"
-    } else {
-        path
-    };
+    let diagnostic =
+        if path.starts_with("/api/classes/") || path.starts_with("/api/public/classes/") {
+            "/api/classes/{token}/join"
+        } else {
+            path
+        };
     assert_eq!(response.status(), expected, "{diagnostic}");
     read_json(response).await["data"].clone()
 }
@@ -654,6 +658,71 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
             .iter()
             .any(|entry| entry["public_id"] == lesson_id)
     );
+    let create_lesson = format!("/api/v1/classes/{class_pub}/lessons");
+    let mut lesson_fields = json!({
+        "title":"Bài giảng Markdown","teaching_date":"2026-11-27","content":"**Bài mẫu**",
+        "video_url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","status":"PUBLISHED"
+    });
+    let public_id = assignment_request(
+        &app,
+        Method::POST,
+        &create_lesson,
+        &teacher_cookie,
+        lesson_fields.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    let details = format!("{create_lesson}/{}", public_id.as_str().unwrap());
+    let lesson = assignment_request(
+        &app,
+        Method::GET,
+        &details,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(lesson["content"], "**Bài mẫu**");
+    assert!(lesson.get("id").is_none());
+    assert_eq!(lesson["can_edit"], false);
+    lesson_fields["status"] = json!("DRAFT");
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &details,
+        &student_cookie,
+        lesson_fields.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &details,
+        &teacher_cookie,
+        lesson_fields,
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::GET,
+        &details,
+        &student_cookie,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let materials = assignment_request(
+        &app,
+        Method::GET,
+        &materials_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(materials["lessons"], json!([]));
 
     // Teacher publishes homework to a selected student, then grades the text submission.
     let assigned_student = roster["data"]
@@ -987,6 +1056,16 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
     .await;
     let uploaded = submit_test_file(&app, essay_pub, &student_cookie, &essay_key).await;
     assert_eq!(uploaded.status(), StatusCode::OK);
+    let essays = assignment_request(
+        &app,
+        Method::GET,
+        &format!("/api/v1/essay-assessments?class_public_id={class_pub}"),
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(essays[0]["essay"]["public_id"], essay_pub);
     let student_essay = read_json(uploaded).await;
     let essay_sub = student_essay["data"]["public_id"].as_str().unwrap();
     let save_grade = format!("/api/v1/essay-submissions/{essay_sub}/draft-grade");
@@ -1203,6 +1282,68 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
     )
     .await;
     let token = invite["token"].as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    let stored: String =
+        sqlx::query_scalar("SELECT token FROM class_invitations WHERE public_id = ?")
+            .bind(invite["public_id"].as_str().unwrap())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(stored.starts_with("ec_gcm_v1:"));
+    let invite_settings = format!("/api/v1/classes/{invited_class_id}/invite");
+    let mut settings = json!({
+        "public_id":invite["public_id"],"approval_mode":"REQUIRE_APPROVAL","is_active":false,"max_members":500
+    });
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &invite_settings,
+        &student_cookie,
+        settings.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let paused = assignment_request(
+        &app,
+        Method::PATCH,
+        &invite_settings,
+        &teacher_cookie,
+        settings.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(paused["is_active"], 0);
+    assert_eq!(paused["token"].as_str(), Some(token));
+    let public_invite = format!("/api/public/classes/{token}");
+    assignment_request(
+        &app,
+        Method::GET,
+        &public_invite,
+        "",
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    settings["is_active"] = json!(true);
+    let reopened = assignment_request(
+        &app,
+        Method::PATCH,
+        &invite_settings,
+        &teacher_cookie,
+        settings,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(reopened["token"].as_str(), Some(token));
+    assignment_request(
+        &app,
+        Method::GET,
+        &public_invite,
+        "",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
     for _ in 0..2 {
         let joined = assignment_request(
             &app,
@@ -1741,7 +1882,7 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
         StatusCode::OK,
     )
     .await;
-    assignment_request(
+    let unassigned_item = assignment_request(
         &app,
         Method::POST,
         &create_item,
@@ -1834,6 +1975,90 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     )
     .await;
     assert_eq!(progress["progress_percent"], 100);
+    let duplicate = assignment_request(
+        &app,
+        Method::POST,
+        &format!("{roadmap}/sub-items/{item_id}/duplicate"),
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let duplicate = duplicate.as_str().unwrap();
+    let duplicated_students = assignment_request(
+        &app,
+        Method::GET,
+        &format!("{roadmap}/sub-items/{duplicate}/students"),
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(duplicated_students[0]["public_id"], assigned_student);
+    assert_eq!(duplicated_students[0]["status"], "NOT_ASSESSED");
+    assert!(duplicated_students[0]["feedback"].is_null());
+    let order_path = format!("{roadmap}/phases/{phase_id}/sub-items/reorder");
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &order_path,
+        &teacher_cookie,
+        json!({"public_ids":[duplicate,item_id]}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &order_path,
+        &teacher_cookie,
+        json!({"public_ids":[duplicate,item_id,unassigned_item["public_id"]]}),
+        StatusCode::OK,
+    )
+    .await;
+    let ordered = assignment_request(
+        &app,
+        Method::GET,
+        &items,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(ordered[0]["public_id"], duplicate);
+    let duplicate_path = format!("{roadmap}/sub-items/{duplicate}");
+    let change =
+        json!({"title":"Bản sao đã ẩn","is_active":false,"student_public_ids":[assigned_student]});
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &duplicate_path,
+        &student_cookie,
+        change.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &duplicate_path,
+        &teacher_cookie,
+        change,
+        StatusCode::OK,
+    )
+    .await;
+    let student_items = assignment_request(
+        &app,
+        Method::GET,
+        &items,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(student_items.as_array().unwrap().len(), 1);
+    assert_eq!(student_items[0]["public_id"], item_id);
+    assert_eq!(student_items[0]["my_feedback"], "Đã hoàn thành bài mẫu.");
 
     let group = assignment_request(
         &app,
@@ -3020,6 +3245,53 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
         comments["data"][0]["comment"],
         "Nội dung nhận xét đã cập nhật"
     );
+    let bulk_path = format!("{comment_path}/bulk");
+    let bulk_body = json!({
+        "period_type": "CUSTOM", "period_key": "phase-qa",
+        "comments": [
+            {"student_public_id": s_pub, "comment": "Nhận xét theo đợt"},
+            {"student_public_id": new_public_id(), "comment": "Ngoài lớp"}
+        ]
+    });
+    assignment_request(
+        &app,
+        Method::POST,
+        &bulk_path,
+        &s_cookie,
+        bulk_body.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let saved = assignment_request(
+        &app,
+        Method::POST,
+        &bulk_path,
+        &t_cookie,
+        bulk_body,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(saved["saved_count"], 1);
+    let history_path = format!("{comment_path}/history/{s_pub}");
+    let history = assignment_request(
+        &app,
+        Method::GET,
+        &history_path,
+        &t_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    assignment_request(
+        &app,
+        Method::GET,
+        &history_path,
+        &s_cookie,
+        Value::Null,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
 
     // Teacher uploads PDF file via multipart & downloads partial 206 Range
     let boundary = "----ecwavebboundary123";

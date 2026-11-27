@@ -262,6 +262,68 @@ async fn access_token(
     Ok(token.access_token)
 }
 
+pub(super) struct PersonalStorage {
+    pub(super) token: String,
+    pub(super) account: String,
+    pub(super) root: String,
+}
+
+pub(super) async fn personal_storage(
+    state: &AppState,
+    http: &Client,
+    owner: u64,
+    expected_account: Option<&str>,
+) -> AppResult<Option<PersonalStorage>> {
+    let mut db = state.db.acquire().await?;
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM user_google_connections WHERE user_id = ? AND provider = 'google_drive' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(owner).fetch_optional(&mut *db).await?;
+    if expected_account.is_none()
+        && status
+            .as_deref()
+            .is_none_or(|value| value == "DISCONNECTED")
+    {
+        return Ok(None);
+    }
+    let unavailable = || {
+        AppError::ServiceUnavailable(
+            "Hãy kết nối lại đúng tài khoản Google Drive cá nhân chứa tệp.".into(),
+        )
+    };
+    let connection = sqlx::query_as::<_, Connection>(
+        "SELECT id, google_account_id, COALESCE(root_easyconnect_folder_id, '') AS root_easyconnect_folder_id,
+                access_token_encrypted, refresh_token_encrypted, expires_at
+         FROM user_google_connections WHERE user_id = ? AND provider = 'google_drive' AND status = 'ACTIVE'
+           AND revoked_at IS NULL AND google_account_id IS NOT NULL AND refresh_token_encrypted IS NOT NULL
+           AND (? IS NULL OR BINARY google_account_id = BINARY ?) ORDER BY id DESC LIMIT 1",
+    )
+    .bind(owner).bind(expected_account).bind(expected_account).fetch_optional(&mut *db).await?
+    .ok_or_else(unavailable)?;
+    let scopes: Option<String> =
+        sqlx::query_scalar("SELECT CAST(scopes AS CHAR) FROM user_google_connections WHERE id = ?")
+            .bind(connection.id)
+            .fetch_one(&mut *db)
+            .await?;
+    let scopes = scopes.unwrap_or_default();
+    let values: Vec<String> = serde_json::from_str(&scopes)
+        .unwrap_or_else(|_| scopes.split_ascii_whitespace().map(str::to_owned).collect());
+    if !values.iter().any(|scope| {
+        matches!(
+            scope.as_str(),
+            "https://www.googleapis.com/auth/drive.file" | "https://www.googleapis.com/auth/drive"
+        )
+    }) {
+        return Err(unavailable());
+    }
+    let token = access_token(state, &mut db, http, &connection).await?;
+    Ok(Some(PersonalStorage {
+        token,
+        account: connection.google_account_id,
+        root: connection.root_easyconnect_folder_id,
+    }))
+}
+
 impl Drive<'_> {
     async fn find_child(&self, parent: &str, predicate: &str) -> AppResult<Option<String>> {
         let q = format!("'{parent}' in parents and trashed = false and {predicate}");

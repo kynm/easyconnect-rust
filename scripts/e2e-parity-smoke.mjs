@@ -20,6 +20,7 @@ const failures = []
 const fixtureDir = await mkdtemp(join(tmpdir(), 'easyconnect-essay-'))
 const essayFile = join(fixtureDir, 'tài-liệu-tự-luận.pdf')
 const examFile = join(fixtureDir, 'De-thi-doi-chieu.txt')
+const resourceFile = join(fixtureDir, 'tai-lieu-lop.pdf')
 await writeFile(essayFile, '%PDF-1.4\nEasyConnect staging exercise\n%%EOF\n')
 await writeFile(examFile, 'Câu 1. Hai cộng hai?\nA. 3\nB. 4\nĐáp án: B\n')
 
@@ -259,17 +260,17 @@ try {
   await teacher.goto(`${origin}/teacher/classes/${classroom.public_id}`)
   await teacher.locator('#class-section-roadmap').click()
   await teacher.waitForSelector('#roadmap-phase-title', { visible: true })
-  await teacher.type('#roadmap-phase-title', 'Giai đoạn ôn tập')
-  await teacher.locator('button ::-p-text(Thêm giai đoạn)').click()
+  await teacher.locator('#roadmap-phase-title').fill('Giai đoạn ôn tập')
+  await clickCentered(teacher, '::-p-aria(Thêm giai đoạn)')
   await clickCentered(teacher, '::-p-aria(Sửa giai đoạn)')
   await teacher.locator('::-p-aria(Nội dung học)').fill('Giai đoạn ôn tập đã sửa')
   await clickCentered(teacher, '::-p-aria(Lưu giai đoạn)')
   await clickCentered(teacher, '::-p-aria(Đánh dấu hoàn thành)')
   await teacher.waitForFunction(() => document.body.innerText.includes('Đã đánh dấu hoàn thành.'))
-  await teacher.locator('button ::-p-text(Thêm mục học)').click()
-  await teacher.type('#roadmap-item-title', 'Giải bài mẫu')
-  await teacher.locator('button ::-p-text(Lưu và giao mục)').click()
-  await teacher.locator('button ::-p-text(Đánh giá học sinh)').click()
+  await clickCentered(teacher, '::-p-aria(Thêm mục học)')
+  await teacher.locator('#roadmap-item-title').fill('Giải bài mẫu')
+  await clickCentered(teacher, '::-p-aria(Lưu và giao mục)')
+  await clickCentered(teacher, '::-p-aria(Đánh giá học sinh)')
   await clickCentered(teacher, 'button ::-p-text(Sửa đánh giá)')
   await teacher.waitForSelector('article form select', { visible: true, timeout: 8000 }).catch(async error => {
     const detail = await teacher.evaluate(() => ({
@@ -289,6 +290,12 @@ try {
   await student.waitForFunction(() => document.body.innerText.includes('Đã hoàn thành bài mẫu.') &&
     document.body.innerText.includes('1/1 mục đạt yêu cầu') &&
     document.body.innerText.includes('Giai đoạn ôn tập đã sửa'))
+  await clickCentered(teacher, '::-p-aria(Sửa mục học)')
+  await teacher.locator('::-p-aria(Tên mục học)').fill('Giải bài mẫu đã sửa')
+  await clickCentered(teacher, '::-p-aria(Lưu mục học)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã sửa mục học.'))
+  await clickCentered(teacher, '::-p-aria(Nhân bản)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Giải bài mẫu đã sửa (Bản sao)'))
   console.log('PASS teacher assigns a roadmap item and student sees published evaluation')
 
   await teacher.goto(`${origin}/teacher/assignments`)
@@ -361,10 +368,53 @@ try {
   assert.ok(!(await student.$('::-p-aria(Sửa nhận xét)')))
   console.log('PASS teacher edits a period comment and student reads the updated text')
 
-  await teacher.goto(`${origin}/teacher/essay-assessments`)
-  await teacher.locator('button ::-p-text(Tạo bài tự luận)').click()
+  await clickCentered(teacher, 'button ::-p-text(Nhận xét theo đợt)')
+  const periodInput = 'dialog[open] input[list="class-comment-periods"]'
+  await teacher.locator(periodInput).fill('dot-kiem-thu')
+  await teacher.keyboard.press('Tab')
+  await teacher.locator(`#period-comment-${studentOption.public_id}`).fill('Nhận xét tự động lưu')
+  await teacher.waitForFunction(() => document.querySelector('dialog[open]')?.innerText.includes('Đã lưu 1 nhận xét.'))
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Lịch sử)')
+  await teacher.waitForFunction(() => document.querySelector('dialog[aria-labelledby="comment-history-title"]')?.innerText.includes('Nhận xét tự động lưu'))
+  await clickCentered(teacher, 'dialog[aria-labelledby="comment-history-title"] ::-p-aria(Đóng)')
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Xuất ảnh cả lớp)')
+  await teacher.waitForFunction(() => {
+    const image = document.querySelector('dialog[aria-labelledby="comment-export-title"][open] img')
+    return image?.complete && image.naturalWidth === 800
+  })
+  const imageDownload = await teacher.$eval('dialog[aria-labelledby="comment-export-title"] a[download]', async link => {
+    const response = await fetch(link.href)
+    return { mime: response.headers.get('Content-Type'), name: link.download, bytes: (await response.arrayBuffer()).byteLength }
+  })
+  assert.equal(imageDownload.mime, 'image/png')
+  assert.equal(imageDownload.name, 'nhan-xet-ca-lop.png')
+  assert.ok(imageDownload.bytes > 1000)
+  await clickCentered(teacher, 'dialog[aria-labelledby="comment-export-title"] ::-p-aria(Đóng)')
+  await clickCentered(teacher, 'dialog[aria-labelledby="comment-period-title"] ::-p-aria(Đóng)')
+  await student.reload()
+  await clickCentered(student, '#class-section-comments')
+  await student.waitForFunction(() => document.body.innerText.includes('Nhận xét tự động lưu'))
+  console.log('PASS period autosave, teacher history, PNG export and student access after reload')
+
+  await clickCentered(teacher, '::-p-aria(Thêm nội dung)')
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Tạo bài giảng)')
+  await teacher.locator('::-p-aria(Tiêu đề bài giảng)').fill('Bài giảng Markdown trên Edge')
+  await teacher.locator('#lesson-markdown').fill('**Nội dung bài giảng**')
+  await clickCentered(teacher, '::-p-aria(Xem trước)')
+  await teacher.waitForSelector('dialog[open] .lesson-markdown strong', { visible: true })
+  await submitForm(teacher, `/api/v1/classes/${classroom.public_id}/lessons`, '::-p-aria(Lưu bài giảng)')
+  await student.goto(`${origin}${studentClass}`)
+  await clickCentered(student, '#class-section-lessons')
+  await clickCentered(student, '::-p-aria(Mở bài giảng)')
+  await student.waitForSelector('dialog[open] .lesson-markdown strong', { visible: true })
+  assert.equal(await student.$eval('dialog[open] .lesson-markdown strong', tag => tag.textContent), 'Nội dung bài giảng')
+  console.log('PASS teacher creates a Markdown lesson from the class menu and student opens it')
+
+  await teacher.goto(`${origin}${teacherClass}`)
+  await clickCentered(teacher, '#class-section-quizzes')
+  await clickCentered(teacher, '::-p-aria(Tạo bài nộp file)')
   await teacher.waitForSelector(`form select option[value="${classroom.public_id}"]`)
-  await teacher.select('form select', classroom.public_id)
+  assert.equal(await teacher.$eval('form select', select => select.value), classroom.public_id)
   await teacher.type('form input[type=text]', 'Bài tự luận có tệp')
   await teacher.$$eval('input[type="datetime-local"]', ([open, close]) => {
     for (const [input, offset] of [[open, -5], [close, 10]]) {
@@ -389,8 +439,11 @@ try {
   await (await student.$('article form input[type=file]')).uploadFile(essayFile)
   const essaySubmission = await submitForm(student, `/api/v1/assignments/${essay.public_id}/submissions/upload`, 'article form button ::-p-text(Nộp bài)')
   console.log('PASS student uploads essay through assignment form')
+  await teacher.goto(`${origin}${teacherClass}`)
+  await clickCentered(teacher, '#class-section-quizzes')
+  await teacher.waitForFunction(() => document.getElementById('class-section-quizzes')?.innerText.includes('1'))
   const essayRoster = teacher.waitForResponse(response => response.url() === `${origin}/api/v1/assignment-publications/${essay.public_id}/submissions`)
-  await teacher.locator('article button ::-p-text(Xem bài nộp)').click()
+  await clickCentered(teacher, '::-p-aria(Bài nộp & chấm điểm)')
   const essayRosterResponse = await essayRoster
   assert.equal(essayRosterResponse.status(), 200)
   assert.equal((await essayRosterResponse.json()).data[0].public_id, essaySubmission.public_id)
@@ -425,14 +478,16 @@ try {
   await teacher.type('[placeholder="Đáp án A"]', 'Hai')
   await teacher.type('[placeholder="Đáp án B"]', 'Ba')
   const question = await submitForm(teacher, '/api/v1/questions', 'button ::-p-text(Lưu câu hỏi)')
-  await teacher.goto(`${origin}/teacher/quizzes`)
+  await teacher.goto(`${origin}${teacherClass}`)
+  await clickCentered(teacher, '#class-section-quizzes')
+  await clickCentered(teacher, '::-p-aria(Chọn từ đề có sẵn)')
   const quizTitle = 'Đề kiểm thử xem lại bài làm'
   await teacher.type('[placeholder="Tên đề kiểm tra..."]', quizTitle)
   await teacher.locator(`input[type=checkbox][value="${question.public_id}"]`).click()
   const quiz = await submitForm(teacher, '/api/v1/quizzes', 'button ::-p-text(Tạo đề thi)')
   await teacher.waitForSelector(`form select option[value="${quiz.public_id}"]`)
   await teacher.select('form select:first-of-type', quiz.public_id)
-  await teacher.select('form select:nth-of-type(2)', classroom.public_id)
+  assert.equal(await teacher.$eval('form select:nth-of-type(2)', select => select.value), classroom.public_id)
   await teacher.$$eval('input[type="datetime-local"]', ([open, close]) => {
     for (const [input, offset] of [[open, -5], [close, 10]]) {
       const date = new Date(Date.now() + offset * 60_000)
@@ -521,6 +576,7 @@ try {
   await printable.setContent('<html lang="vi"><meta charset="utf-8"><h1>Tài liệu kiểm thử lớp học</h1></html>')
   const pdf = Array.from(await printable.pdf())
   await printable.close()
+  await writeFile(resourceFile, Uint8Array.from(pdf))
   const uploaded = await teacher.evaluate(async bytes => {
     const session = await fetch('/api/v1/auth/session', { cache: 'no-store' })
     const csrf = session.headers.get('x-csrf-token')
@@ -557,14 +613,19 @@ try {
   const preview = await student.waitForSelector('::-p-aria(Xem online)', { visible: true })
   const filePath = await preview.evaluate(link => link.getAttribute('href'))
   const download = await student.waitForSelector('a[download="tai-lieu-kiem-thu.pdf"]', { visible: true })
-  assert.equal(await download.evaluate(link => link.getAttribute('href')), filePath)
-  const pdfResult = await student.evaluate(async path => {
-    const preview = await fetch(path, { headers: { Range: 'bytes=0-4' } })
-    const file = await fetch(path)
+  const downloadPath = await download.evaluate(link => link.getAttribute('href'))
+  assert.ok(filePath.endsWith('?preview=true'))
+  assert.equal(downloadPath, filePath.split('?')[0])
+  const pdfResult = await student.evaluate(async ({ filePath, downloadPath }) => {
+    const preview = await fetch(filePath, { headers: { Range: 'bytes=0-4' } })
+    const file = await fetch(downloadPath)
     return { preview: preview.status, signature: await preview.text(), download: file.status,
-      size: (await file.arrayBuffer()).byteLength }
-  }, filePath)
-  assert.deepEqual(pdfResult, { preview: 206, signature: '%PDF-', download: 200, size: pdf.length })
+      inline: preview.headers.get('content-disposition')?.startsWith('inline;'),
+      attachment: file.headers.get('content-disposition')?.startsWith('attachment;'),
+      cache: preview.headers.get('cache-control'), size: (await file.arrayBuffer()).byteLength }
+  }, { filePath, downloadPath })
+  assert.deepEqual(pdfResult, { preview: 206, signature: '%PDF-', download: 200, inline: true,
+    attachment: true, cache: 'private, no-store', size: pdf.length })
   const evidenceDir = join('target/migration-qa/sample-class', comparison ? 'comparison' : 'local')
   await mkdir(evidenceDir, { recursive: true })
   await student.screenshot({ path: join(evidenceDir, 'student-resource-390x844.png') })
@@ -573,13 +634,26 @@ try {
   await clickCentered(teacher, '::-p-aria(Xác nhận gỡ)')
   await teacher.waitForFunction(() => document.body.innerText.includes('Đã gỡ học liệu khỏi lớp.'))
   assert.deepEqual((await browserJson(student, classApi + '/materials')).resources, [])
-  assert.equal(await student.evaluate(async path => (await fetch(path)).status, filePath), 403)
+  assert.equal(await student.evaluate(async path => (await fetch(path)).status, filePath), 404)
+  assert.equal(await student.evaluate(async path => (await fetch(path)).status,
+    `/api/v1/files/${uploaded.file.public_id}/download`), 403)
   assert.ok((await browserJson(teacher, '/api/v1/resources')).some(item => item.public_id === resource.public_id))
   console.log('PASS choose and remove class resource in the UI while keeping its library entry')
+  await clickCentered(teacher, '::-p-aria(Thêm nội dung)')
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Tải tài liệu)')
+  const resourceInput = await teacher.waitForSelector('dialog[open] input[type=file]', { visible: true })
+  await resourceInput.uploadFile(resourceFile)
+  await teacher.locator('dialog[open] ::-p-aria(Tiêu đề)').fill('Tài liệu tải trực tiếp')
+  await clickCentered(teacher, '::-p-aria(Tải lên và thêm vào lớp)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã tải lên và thêm 1 tài liệu vào lớp.'))
+  const updatedMaterials = await browserJson(student, classApi + '/materials')
+  assert.ok(updatedMaterials.resources.some(item => item.title === 'Tài liệu tải trực tiếp'))
+  console.log('PASS teacher uploads a PDF from the class menu and student can list it')
   assert.deepEqual(failures, [])
 } finally {
   await browser.close()
   await rm(essayFile, { force: true })
   await rm(examFile, { force: true })
+  await rm(resourceFile, { force: true })
   await rmdir(fixtureDir)
 }

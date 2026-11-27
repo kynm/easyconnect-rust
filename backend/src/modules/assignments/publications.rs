@@ -310,7 +310,7 @@ pub(super) async fn list_student_assignments(
 
 #[derive(Deserialize)]
 pub(super) struct AssignmentFilter {
-    class_public_id: Option<String>,
+    pub(super) class_public_id: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]

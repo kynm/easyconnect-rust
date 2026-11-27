@@ -1,17 +1,19 @@
+use super::class_lessons::{ensure_publication, material_scope};
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
+use crate::integrations::google_drive::objects::{StoredBinary, managed_binary, previewable};
 use crate::integrations::google_drive::{parse_http_range, validate_upload_magic_bytes};
 use crate::modules::auth::AuthContext;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
     CONTENT_SECURITY_POLICY, CONTENT_TYPE, RANGE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, body::Bytes};
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,10 @@ pub fn storage_router() -> Router<AppState> {
         .route(
             "/api/v1/classes/{class_public_id}/resources/{res_pub}/publish",
             post(publish_resource).delete(unpublish_resource),
+        )
+        .route(
+            "/api/v1/classes/{class_public_id}/resources/{res_pub}/file",
+            get(class_resource_file),
         )
         .route("/api/v1/files", get(list_teacher_files))
         .route("/api/v1/files/upload", post(upload_teacher_file))
@@ -103,7 +109,7 @@ pub async fn create_resource(
 ) -> AppResult<Json<ApiResponse<ResourceDto>>> {
     auth.require_role("teacher")?;
     let title = payload.title.trim();
-    if title.len() < 2 || title.len() > 200 {
+    if !(2..=200).contains(&title.chars().count()) {
         return Err(AppError::Validation(
             "Tiêu đề tài liệu phải từ 2 đến 200 ký tự.".to_string(),
         ));
@@ -203,22 +209,10 @@ async fn ensure_class_teacher(
     class_public_id: &str,
 ) -> AppResult<u64> {
     auth.require_role("teacher")?;
-    if !is_valid_public_id(class_public_id) {
-        return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
-    }
-    sqlx::query_scalar::<_, u64>(
-        "SELECT c.id FROM classes c
-         LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
-         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
-           AND (c.workspace_id IS NULL OR c.workspace_id = ?) LIMIT 1",
-    )
-    .bind(auth.user_id)
-    .bind(class_public_id)
-    .bind(auth.user_id)
-    .bind(auth.active_workspace_id)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(|| AppError::Forbidden("Bạn không có quyền quản trị lớp học này.".to_string()))
+    let mut conn = db.acquire().await?;
+    Ok(material_scope(&mut conn, auth, class_public_id, false)
+        .await?
+        .id)
 }
 
 pub async fn publish_lesson(
@@ -241,15 +235,8 @@ pub async fn publish_lesson(
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy bài giảng.".to_string()))?;
 
-    sqlx::query(
-        "INSERT INTO class_lesson_publications (class_id, lesson_id, published_at, is_pinned, created_at, updated_at)
-         VALUES (?, ?, NOW(), 0, NOW(), NOW())
-         ON DUPLICATE KEY UPDATE updated_at = NOW()",
-    )
-    .bind(class_id)
-    .bind(lesson_id)
-    .execute(&state.db)
-    .await?;
+    let mut conn = state.db.acquire().await?;
+    ensure_publication(&mut conn, class_id, lesson_id).await?;
 
     Ok(Json(ApiResponse::ok(json!({ "published": true }))))
 }
@@ -341,21 +328,9 @@ pub async fn list_class_materials(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(class_public_id): Path<String>,
-) -> AppResult<Json<ApiResponse<Value>>> {
-    if !is_valid_public_id(&class_public_id) {
-        return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
-    }
-    let class_id: u64 = sqlx::query_scalar(
-        "SELECT c.id FROM classes c
-         LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE'
-         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL) LIMIT 1",
-    )
-    .bind(auth.user_id)
-    .bind(&class_public_id)
-    .bind(auth.user_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::Forbidden("Bạn không thuộc lớp học này.".to_string()))?;
+) -> AppResult<impl IntoResponse> {
+    let mut conn = state.db.acquire().await?;
+    let scope = material_scope(&mut conn, &auth, &class_public_id, false).await?;
 
     #[derive(Serialize, FromRow)]
     struct PubLessonRow {
@@ -365,18 +340,20 @@ pub async fn list_class_materials(
         lesson_type: String,
         description: Option<String>,
         topic: Option<String>,
+        status: String,
         published_at: chrono::DateTime<chrono::Utc>,
     }
 
     let lessons = sqlx::query_as::<_, PubLessonRow>(
-        "SELECT l.public_id, l.title, l.type, l.description, l.topic, clp.published_at
+        "SELECT l.public_id, l.title, l.type, l.description, l.topic, l.status, clp.published_at
          FROM class_lesson_publications clp
          JOIN lessons l ON l.id = clp.lesson_id AND l.deleted_at IS NULL
-         WHERE clp.class_id = ?
+         WHERE clp.class_id = ? AND (? OR l.status = 'PUBLISHED')
          ORDER BY clp.is_pinned DESC, clp.published_at DESC",
     )
-    .bind(class_id)
-    .fetch_all(&state.db)
+    .bind(scope.id)
+    .bind(scope.staff)
+    .fetch_all(&mut *conn)
     .await?;
 
     #[derive(Serialize, FromRow)]
@@ -388,26 +365,124 @@ pub async fn list_class_materials(
         mime_type: String,
         file_size_bytes: u64,
         file_public_id: Option<String>,
+        has_file: bool,
         published_at: chrono::DateTime<chrono::Utc>,
     }
 
     let resources = sqlx::query_as::<_, PubResRow>(
         "SELECT r.public_id, r.title, r.description, r.file_name, r.mime_type, r.file_size_bytes,
-                tf.public_id AS file_public_id, crp.published_at
+                tf.public_id AS file_public_id,
+                (tf.id IS NOT NULL OR (r.teacher_file_id IS NULL AND COALESCE(r.file_path, '') <> '')) AS has_file,
+                crp.published_at
          FROM class_resource_publications crp
          JOIN resources r ON r.id = crp.resource_id AND r.deleted_at IS NULL
-         LEFT JOIN teacher_files tf ON tf.id = r.teacher_file_id
+         LEFT JOIN teacher_files tf ON tf.id = r.teacher_file_id AND tf.deleted_at IS NULL
          WHERE crp.class_id = ?
          ORDER BY crp.is_pinned DESC, crp.published_at DESC",
     )
-    .bind(class_id)
-    .fetch_all(&state.db)
+    .bind(scope.id)
+    .fetch_all(&mut *conn)
     .await?;
 
-    Ok(Json(ApiResponse::ok(json!({
-        "lessons": lessons,
-        "resources": resources
-    }))))
+    Ok((
+        [(CACHE_CONTROL, "private, no-store")],
+        Json(ApiResponse::ok(json!({
+            "lessons": lessons,
+            "resources": resources
+        }))),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ResourceFileMode {
+    preview: Option<bool>,
+}
+
+#[derive(FromRow)]
+struct ResourceFile {
+    owner_id: u64,
+    file_name: String,
+    mime: String,
+    size: u64,
+    path: Option<String>,
+    drive_file_id: Option<String>,
+    storage_target: Option<String>,
+    drive_owner_id: Option<u64>,
+    drive_account_id: Option<String>,
+}
+
+async fn class_resource_file(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, resource)): Path<(String, String)>,
+    Query(mode): Query<ResourceFileMode>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let missing = || AppError::NotFound("Không tìm thấy tệp tài liệu của lớp.".into());
+    if !is_valid_public_id(&resource) {
+        return Err(missing());
+    }
+    let mut conn = state.db.acquire().await?;
+    let scope = material_scope(&mut conn, &auth, &class, false).await?;
+    let file = sqlx::query_as::<_, ResourceFile>(
+        "SELECT r.owner_teacher_id AS owner_id, r.file_name, r.mime_type AS mime, r.file_size_bytes AS size,
+                COALESCE(tf.stored_name, r.file_path) AS path, tf.provider_file_id AS drive_file_id,
+                tf.storage_target, tf.drive_owner_id, tf.drive_account_id
+         FROM class_resource_publications p JOIN resources r ON r.id = p.resource_id AND r.deleted_at IS NULL
+         LEFT JOIN teacher_files tf ON tf.id = r.teacher_file_id AND tf.deleted_at IS NULL
+         WHERE p.class_id = ? AND r.public_id = ? AND (r.teacher_file_id IS NULL OR tf.id IS NOT NULL)",
+    ).bind(scope.id).bind(&resource).fetch_optional(&mut *conn).await?.ok_or_else(missing)?;
+    let inline = mode.preview.unwrap_or(false);
+    if let (Some(drive_file_id), Some(storage_target)) = (file.drive_file_id, file.storage_target)
+        && matches!(
+            storage_target.as_str(),
+            "system" | "teacher" | "GOOGLE_DRIVE_SYSTEM" | "GOOGLE_DRIVE_TEACHER"
+        )
+        && !drive_file_id.is_empty()
+    {
+        drop(conn);
+        return StoredBinary {
+            drive_file_id,
+            storage_target,
+            owner_id: file.drive_owner_id.unwrap_or(file.owner_id),
+            drive_account_id: file.drive_account_id,
+            name: file.file_name,
+            mime: file.mime,
+            size: file.size,
+        }
+        .open(&state, &headers, inline)
+        .await;
+    }
+    let key = file
+        .path
+        .as_deref()
+        .filter(|key| valid_storage_key(key))
+        .ok_or_else(missing)?;
+    let binary = managed_binary(
+        &mut conn,
+        key,
+        file.owner_id,
+        &file.file_name,
+        &file.mime,
+        file.size,
+    )
+    .await?;
+    drop(conn);
+    match binary {
+        Some(binary) => binary.open(&state, &headers, inline).await,
+        None => {
+            local_binary(
+                &state,
+                &headers,
+                key,
+                &file.file_name,
+                &file.mime,
+                file.size,
+                inline,
+            )
+            .await
+        }
+    }
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -622,7 +697,32 @@ pub async fn download_file(
     }
 
     let rel = row.stored_name.trim_start_matches(['/', '\\']);
-    if rel.contains("..") {
+    local_binary(
+        &state,
+        &headers,
+        rel,
+        &row.original_name,
+        &row.mime_type,
+        row.file_size,
+        true,
+    )
+    .await
+}
+
+pub(super) fn valid_storage_key(key: &str) -> bool {
+    !key.contains(['\\', ':', '\0']) && key.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+pub(super) async fn local_binary(
+    state: &AppState,
+    headers: &HeaderMap,
+    rel: &str,
+    name: &str,
+    mime: &str,
+    size: u64,
+    inline: bool,
+) -> AppResult<Response> {
+    if !valid_storage_key(rel) {
         return Err(AppError::Forbidden(
             "Đường dẫn tệp không hợp lệ.".to_string(),
         ));
@@ -635,17 +735,19 @@ pub async fn download_file(
         .metadata()
         .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!("Metadata error: {e}")))?;
-    let total_len = if meta.len() > 0 {
-        meta.len()
-    } else {
-        row.file_size
-    };
+    let total_len = if meta.len() > 0 { meta.len() } else { size };
 
-    let safe_filename = row.original_name.replace(['"', '\\', '\r', '\n'], "_");
-    let content_type_hdr = HeaderValue::from_str(&row.mime_type)
+    let disposition = if inline && previewable(mime) {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let safe_filename = crate::integrations::google_auth::url_encode(name);
+    let content_type_hdr = HeaderValue::from_str(mime)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    let disp_hdr = HeaderValue::from_str(&format!("inline; filename=\"{safe_filename}\""))
-        .unwrap_or_else(|_| HeaderValue::from_static("inline"));
+    let disp_hdr =
+        HeaderValue::from_str(&format!("{disposition}; filename*=UTF-8''{safe_filename}"))
+            .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(CONTENT_TYPE, content_type_hdr);
     resp_headers.insert(CONTENT_DISPOSITION, disp_hdr);

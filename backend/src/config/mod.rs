@@ -26,6 +26,7 @@ pub struct AppConfig {
     pub google_redirect_uri: Option<String>,
     pub google_drive_enabled: bool,
     pub google_drive_required_local: bool,
+    pub drive_system: DriveSystemConfig,
     pub google_drive_teacher_client_id: Option<String>,
     pub google_drive_teacher_client_secret: Option<String>,
     pub google_drive_teacher_redirect_uri: Option<String>,
@@ -39,6 +40,17 @@ pub struct AppConfig {
     pub upload_clamav_addr: Option<String>,
     pub vietqr: Option<BankTransfer>,
     pub gateway_shared_secret: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct DriveSystemConfig {
+    pub mode: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub refresh_token: Option<String>,
+    pub service_account_json: Option<String>,
+    pub service_account_key_path: Option<String>,
+    pub root_folder_id: Option<String>,
 }
 
 impl AppConfig {
@@ -111,6 +123,17 @@ impl AppConfig {
             google_client_secret: env_opt("GOOGLE_CLIENT_SECRET"),
             google_redirect_uri: env_opt("GOOGLE_REDIRECT_URI"),
             google_drive_enabled: parse_bool(&env_or("GOOGLE_DRIVE_ENABLED", "false")),
+            drive_system: DriveSystemConfig {
+                mode: env_opt("GOOGLE_DRIVE_MODE"),
+                client_id: env_opt("GOOGLE_DRIVE_CLIENT_ID")
+                    .or_else(|| env_opt("GOOGLE_CLIENT_ID")),
+                client_secret: env_opt("GOOGLE_DRIVE_CLIENT_SECRET")
+                    .or_else(|| env_opt("GOOGLE_CLIENT_SECRET")),
+                refresh_token: env_opt("GOOGLE_DRIVE_REFRESH_TOKEN"),
+                service_account_json: env_opt("GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON"),
+                service_account_key_path: env_opt("GOOGLE_DRIVE_SERVICE_ACCOUNT_KEY_PATH"),
+                root_folder_id: env_opt("GOOGLE_DRIVE_ROOT_FOLDER_ID"),
+            },
             google_drive_required_local: parse_bool(&env_or(
                 "GOOGLE_DRIVE_REQUIRED_LOCAL",
                 "false",
@@ -190,6 +213,7 @@ impl AppConfig {
             google_client_secret: None,
             google_redirect_uri: None,
             google_drive_enabled: false,
+            drive_system: DriveSystemConfig::default(),
             google_drive_required_local: false,
             google_drive_teacher_client_id: None,
             google_drive_teacher_client_secret: None,
