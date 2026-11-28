@@ -1,6 +1,7 @@
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
+use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id};
 use axum::extract::{Path, Query, State};
 use axum::routing::get;
@@ -9,7 +10,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{FromRow, MySql, MySqlPool, Transaction};
+use sqlx::{FromRow, MySql, MySqlConnection, MySqlPool, Transaction};
 use std::collections::HashMap;
 
 pub fn extra_router() -> Router<AppState> {
@@ -21,8 +22,16 @@ pub fn extra_router() -> Router<AppState> {
         )
         .route("/api/v1/quizzes/{public_id}/analytics", get(quiz_analytics))
         .route(
+            "/api/v1/quiz-assignments/{public_id}",
+            axum::routing::delete(unassign_quiz_assignment),
+        )
+        .route(
             "/api/v1/quiz-assignments/{public_id}/overrides",
             get(list_overrides).post(upsert_override),
+        )
+        .route(
+            "/api/v1/quiz-assignments/{public_id}/overrides/{student_public_id}",
+            axum::routing::delete(delete_override),
         )
 }
 
@@ -43,7 +52,16 @@ pub struct QuizAssignmentListDto {
     pub duration_minutes: u32,
     pub attempt_limit: u16,
     pub status: String,
+    pub is_quick_quiz: bool,
+    pub total_score: Decimal,
+    pub question_count: i64,
     pub attempts_used: i64,
+    pub submitted_count: i64,
+    pub in_progress_count: i64,
+    pub avg_score: Option<Decimal>,
+    pub student_best_score: Option<Decimal>,
+    pub has_in_progress_attempt: bool,
+    pub can_set_override: bool,
 }
 
 pub async fn list_quiz_assignments(
@@ -67,19 +85,32 @@ pub async fn list_quiz_assignments(
             "SELECT qa.public_id, q.public_id AS quiz_public_id, q.title AS quiz_title,
                     c.public_id AS class_public_id, c.name AS class_name,
                     qa.open_at, qa.close_at, qa.duration_minutes, qa.attempt_limit, qa.status,
-                    (SELECT COUNT(*) FROM quiz_attempts atp WHERE atp.quiz_assignment_id = qa.id) AS attempts_used
+                    (qa.creation_mode = 'QUICK') AS is_quick_quiz,
+                    q.total_score,
+                    (SELECT COUNT(*) FROM quiz_questions qq WHERE qq.quiz_id = q.id) AS question_count,
+                    (SELECT COUNT(*) FROM quiz_attempts atp WHERE atp.quiz_assignment_id = qa.id) AS attempts_used,
+                    (SELECT COUNT(*) FROM quiz_attempts atp WHERE atp.quiz_assignment_id = qa.id AND atp.status IN ('SUBMITTED','TIMED_OUT','GRADED')) AS submitted_count,
+                    (SELECT COUNT(*) FROM quiz_attempts atp WHERE atp.quiz_assignment_id = qa.id AND atp.status = 'IN_PROGRESS') AS in_progress_count,
+                    (SELECT ROUND(AVG(atp.final_score), 2) FROM quiz_attempts atp WHERE atp.quiz_assignment_id = qa.id AND atp.status IN ('SUBMITTED','TIMED_OUT','GRADED') AND atp.final_score IS NOT NULL) AS avg_score,
+                    NULL AS student_best_score,
+                    FALSE AS has_in_progress_attempt,
+                    (q.owner_teacher_id = ? AND (q.workspace_id IS NULL OR q.workspace_id <=> ?)) AS can_set_override
              FROM quiz_assignments qa
              JOIN quizzes q ON q.id = qa.quiz_id
              JOIN classes c ON c.id = qa.class_id
              LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
-             WHERE (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
-               AND (? IS NULL OR c.public_id = ?)
+             WHERE qa.status <> 'ARCHIVED'
+               AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
+               AND (? IS NULL OR c.public_id = ?) AND (c.workspace_id IS NULL OR c.workspace_id = ?)
              ORDER BY qa.created_at DESC LIMIT 200",
         )
         .bind(auth.user_id)
+        .bind(auth.active_workspace_id)
+        .bind(auth.user_id)
         .bind(auth.user_id)
         .bind(class_filter)
         .bind(class_filter)
+        .bind(auth.active_workspace_id)
         .fetch_all(&state.db)
         .await?
     } else {
@@ -91,7 +122,20 @@ pub async fn list_quiz_assignments(
                     COALESCE(qso.duration_minutes, qa.duration_minutes) AS duration_minutes,
                     COALESCE(qso.attempt_limit, qa.attempt_limit) AS attempt_limit,
                     qa.status,
-                    (SELECT COUNT(*) FROM quiz_attempts atp WHERE atp.quiz_assignment_id = qa.id AND atp.student_id = ?) AS attempts_used
+                    (qa.creation_mode = 'QUICK') AS is_quick_quiz,
+                    q.total_score,
+                    (SELECT COUNT(*) FROM quiz_questions qq WHERE qq.quiz_id = q.id) AS question_count,
+                    (SELECT COUNT(*) FROM quiz_attempts atp WHERE atp.quiz_assignment_id = qa.id AND atp.student_id = ?) AS attempts_used,
+                    0 AS submitted_count,
+                    0 AS in_progress_count,
+                    NULL AS avg_score,
+                    (SELECT MAX(atp.final_score) FROM quiz_attempts atp WHERE atp.quiz_assignment_id = qa.id AND atp.student_id = ? AND atp.status IN ('SUBMITTED','TIMED_OUT','GRADED')
+                        AND (qa.show_score_policy IN ('IMMEDIATELY','AFTER_SUBMIT')
+                             OR (qa.show_score_policy = 'AFTER_CLOSE' AND COALESCE(qso.close_at, qa.close_at) IS NOT NULL AND COALESCE(qso.close_at, qa.close_at) <= NOW())
+                             OR (qa.show_score_policy = 'TEACHER_PUBLISH' AND atp.graded_at IS NOT NULL))
+                    ) AS student_best_score,
+                    EXISTS(SELECT 1 FROM quiz_attempts atp WHERE atp.quiz_assignment_id = qa.id AND atp.student_id = ? AND atp.status = 'IN_PROGRESS') AS has_in_progress_attempt,
+                    FALSE AS can_set_override
              FROM quiz_assignments qa
              JOIN quizzes q ON q.id = qa.quiz_id
              JOIN classes c ON c.id = qa.class_id
@@ -101,6 +145,8 @@ pub async fn list_quiz_assignments(
                AND (? IS NULL OR c.public_id = ?)
              ORDER BY qa.created_at DESC LIMIT 200",
         )
+        .bind(auth.user_id)
+        .bind(auth.user_id)
         .bind(auth.user_id)
         .bind(auth.user_id)
         .bind(auth.user_id)
@@ -183,6 +229,7 @@ pub struct MyAttemptDto {
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
     pub final_score: Option<Decimal>,
+    pub total_score: Decimal,
 }
 
 pub async fn list_my_attempts(
@@ -209,6 +256,7 @@ pub(crate) async fn load_student_attempt_results(
         "SELECT qa.public_id, qas.public_id AS assignment_public_id, q.title AS quiz_title,
                 c.public_id AS class_public_id, c.name AS class_name,
                 qa.attempt_number, qa.status, qa.started_at, qa.submitted_at, qa.final_score,
+                q.total_score,
                 qas.show_score_policy, qas.show_answer_policy, qas.status AS assignment_status,
                 COALESCE(qso.close_at, qas.close_at) AS effective_close_at, qa.graded_at,
                 EXISTS(SELECT 1 FROM attempt_questions aq
@@ -541,6 +589,35 @@ pub struct OverrideDto {
     pub reason: Option<String>,
 }
 
+#[derive(FromRow)]
+struct OverrideScope {
+    id: u64,
+    class_id: u64,
+    duration_minutes: u32,
+    attempt_limit: u16,
+    open_at: Option<DateTime<Utc>>,
+    close_at: Option<DateTime<Utc>>,
+}
+
+async fn override_scope(
+    conn: &mut MySqlConnection,
+    auth: &AuthContext,
+    assignment: &str,
+) -> AppResult<OverrideScope> {
+    auth.require_role("teacher")?;
+    sqlx::query_as(
+        "SELECT qa.id, qa.class_id, qa.duration_minutes, qa.attempt_limit, qa.open_at, qa.close_at
+         FROM quiz_assignments qa JOIN classes c ON c.id = qa.class_id JOIN quizzes q ON q.id = qa.quiz_id
+         WHERE qa.public_id = ? AND q.owner_teacher_id = ?
+           AND (q.workspace_id IS NULL OR q.workspace_id = ?) AND (c.workspace_id IS NULL OR c.workspace_id = ?)
+           AND (c.owner_teacher_id = ? OR EXISTS (SELECT 1 FROM class_members m WHERE m.class_id = c.id
+                AND m.user_id = ? AND m.status = 'ACTIVE' AND m.role IN ('OWNER','TEACHER','ASSISTANT')))
+         LIMIT 1 FOR UPDATE",
+    ).bind(assignment).bind(auth.user_id).bind(auth.active_workspace_id).bind(auth.active_workspace_id)
+     .bind(auth.user_id).bind(auth.user_id).fetch_optional(conn).await?
+     .ok_or_else(|| AppError::Forbidden("Bạn không có quyền bù giờ cho đợt kiểm tra này.".into()))
+}
+
 pub async fn list_overrides(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -552,30 +629,23 @@ pub async fn list_overrides(
             "Không tìm thấy bài giao đề.".to_string(),
         ));
     }
-    let qa_id: u64 = sqlx::query_scalar(
-        "SELECT qa.id FROM quiz_assignments qa
-         JOIN classes c ON c.id = qa.class_id
-         WHERE qa.public_id = ? AND c.owner_teacher_id = ? LIMIT 1",
-    )
-    .bind(&assign_pub)
-    .bind(auth.user_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| {
-        AppError::Forbidden("Không tìm thấy hoặc không có quyền với bài giao này.".to_string())
-    })?;
+    let mut tx = state.db.begin().await?;
+    let scope = override_scope(&mut tx, &auth, &assign_pub).await?;
 
     let rows = sqlx::query_as::<_, OverrideDto>(
         "SELECT u.public_id AS student_public_id, u.name AS student_name,
                 qso.open_at, qso.close_at, qso.duration_minutes, qso.attempt_limit, qso.reason
          FROM quiz_student_overrides qso
          JOIN users u ON u.id = qso.student_id
+         JOIN class_members m ON m.class_id = ? AND m.user_id = u.id AND m.status = 'ACTIVE' AND m.role = 'STUDENT'
          WHERE qso.quiz_assignment_id = ?
          ORDER BY u.name ASC",
     )
-    .bind(qa_id)
-    .fetch_all(&state.db)
+    .bind(scope.class_id)
+    .bind(scope.id)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     Ok(Json(ApiResponse::ok(rows)))
 }
@@ -588,6 +658,8 @@ pub struct UpsertOverrideRequest {
     pub duration_minutes: Option<u32>,
     pub attempt_limit: Option<u16>,
     pub reason: Option<String>,
+    pub extra_minutes: Option<u32>,
+    pub extra_attempts: Option<u16>,
 }
 
 pub async fn upsert_override(
@@ -602,43 +674,174 @@ pub async fn upsert_override(
             "Mã bài giao hoặc học sinh không hợp lệ.".to_string(),
         ));
     }
-    let qa_id: u64 = sqlx::query_scalar(
-        "SELECT qa.id FROM quiz_assignments qa
-         JOIN classes c ON c.id = qa.class_id
-         WHERE qa.public_id = ? AND c.owner_teacher_id = ? LIMIT 1",
+    let mut tx = state.db.begin().await?;
+    let scope = override_scope(&mut tx, &auth, &assign_pub).await?;
+    let student_id: u64 = sqlx::query_scalar(
+        "SELECT u.id FROM users u JOIN class_members m ON m.user_id = u.id
+         WHERE u.public_id = ? AND m.class_id = ? AND m.status = 'ACTIVE' AND m.role = 'STUDENT' LIMIT 1 FOR UPDATE",
     )
-    .bind(&assign_pub)
-    .bind(auth.user_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| {
-        AppError::Forbidden("Không tìm thấy hoặc không có quyền với bài giao này.".to_string())
-    })?;
-
-    let student_id: u64 = sqlx::query_scalar("SELECT id FROM users WHERE public_id = ? LIMIT 1")
         .bind(&payload.student_public_id)
-        .fetch_optional(&state.db)
+        .bind(scope.class_id)
+        .fetch_optional(&mut *tx)
         .await?
-        .ok_or_else(|| AppError::NotFound("Không tìm thấy học sinh.".to_string()))?;
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy học sinh đang học trong lớp.".into()))?;
+
+    let invalid = || AppError::Validation("Kiểm tra thời gian, số lượt và lý do bù giờ.".into());
+    let additive = payload.extra_minutes.is_some() || payload.extra_attempts.is_some();
+    let (duration, attempts) = if additive {
+        let minutes = payload
+            .extra_minutes
+            .filter(|minutes| *minutes > 0)
+            .ok_or_else(invalid)?;
+        if payload.duration_minutes.is_some()
+            || payload.attempt_limit.is_some()
+            || payload.open_at.is_some()
+            || payload.close_at.is_some()
+        {
+            return Err(invalid());
+        }
+        (
+            Some(
+                scope
+                    .duration_minutes
+                    .checked_add(minutes)
+                    .ok_or_else(invalid)?,
+            ),
+            Some(
+                scope
+                    .attempt_limit
+                    .checked_add(payload.extra_attempts.unwrap_or(0))
+                    .ok_or_else(invalid)?,
+            ),
+        )
+    } else {
+        (payload.duration_minutes, payload.attempt_limit)
+    };
+    let reason = payload
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or(additive.then_some("Giáo viên bổ sung thời gian làm bài"));
+    let allowed_date =
+        |value: DateTime<Utc>| (1..=i64::from(i32::MAX)).contains(&value.timestamp());
+    if duration.is_some_and(|value| value == 0 || value > 1440)
+        || reason.is_some_and(|value| value.chars().count() > 255)
+        || payload.open_at.is_some_and(|date| !allowed_date(date))
+        || payload.close_at.is_some_and(|date| !allowed_date(date))
+        || payload
+            .open_at
+            .or(scope.open_at)
+            .zip(payload.close_at.or(scope.close_at))
+            .is_some_and(|(opens, closes)| opens >= closes)
+    {
+        return Err(invalid());
+    }
 
     sqlx::query(
         "INSERT INTO quiz_student_overrides
          (quiz_assignment_id, student_id, open_at, close_at, duration_minutes, attempt_limit, reason, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
          ON DUPLICATE KEY UPDATE
-           open_at = VALUES(open_at), close_at = VALUES(close_at),
+           open_at = IF(?, open_at, VALUES(open_at)), close_at = IF(?, close_at, VALUES(close_at)),
            duration_minutes = VALUES(duration_minutes), attempt_limit = VALUES(attempt_limit),
            reason = VALUES(reason), updated_at = NOW()",
     )
-    .bind(qa_id)
+    .bind(scope.id)
     .bind(student_id)
     .bind(payload.open_at)
     .bind(payload.close_at)
-    .bind(payload.duration_minutes)
-    .bind(payload.attempt_limit)
-    .bind(payload.reason.as_deref())
-    .execute(&state.db)
+    .bind(duration)
+    .bind(attempts)
+    .bind(reason)
+    .bind(additive)
+    .bind(additive)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
+    record_audit(&state.db, Some(auth.user_id), "QUIZ_STUDENT_OVERRIDE", Some("QuizAssignment"), Some(scope.id),
+        json!({"student_public_id":payload.student_public_id, "duration_minutes":duration, "attempt_limit":attempts}), None, None).await;
 
     Ok(Json(ApiResponse::ok(json!({ "saved": true }))))
+}
+
+pub async fn unassign_quiz_assignment(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(assign_pub): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&assign_pub) {
+        return Err(AppError::NotFound("Không tìm thấy bài giao đề.".into()));
+    }
+    let mut tx = state.db.begin().await?;
+    let scope = override_scope(&mut tx, &auth, &assign_pub).await?;
+    let attempts_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM quiz_attempts WHERE quiz_assignment_id = ?")
+            .bind(scope.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let archived = attempts_count > 0;
+    if archived {
+        sqlx::query(
+            "UPDATE quiz_assignments SET status = 'ARCHIVED', updated_at = NOW() WHERE id = ?",
+        )
+        .bind(scope.id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM quiz_student_overrides WHERE quiz_assignment_id = ?")
+            .bind(scope.id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM quiz_assignments WHERE id = ?")
+            .bind(scope.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "QUIZ_ASSIGNMENT_UNASSIGN",
+        Some("QuizAssignment"),
+        Some(scope.id),
+        json!({ "archived": archived }),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(
+        json!({ "unassigned": true, "archived": archived }),
+    )))
+}
+
+pub async fn delete_override(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((assign_pub, student_pub)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&assign_pub) || !is_valid_public_id(&student_pub) {
+        return Err(AppError::NotFound("Không tìm thấy dữ liệu bù giờ.".into()));
+    }
+    let mut tx = state.db.begin().await?;
+    let scope = override_scope(&mut tx, &auth, &assign_pub).await?;
+    let affected = sqlx::query(
+        "DELETE qso FROM quiz_student_overrides qso
+         JOIN users u ON u.id = qso.student_id
+         WHERE qso.quiz_assignment_id = ? AND u.public_id = ?",
+    )
+    .bind(scope.id)
+    .bind(&student_pub)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if affected == 0 {
+        return Err(AppError::NotFound(
+            "Không tìm thấy cấu hình bù giờ cho học sinh này.".into(),
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(ApiResponse::ok(json!({ "deleted": true }))))
 }

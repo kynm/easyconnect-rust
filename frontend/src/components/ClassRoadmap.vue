@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { apiRequest } from '../services/api'
+import ClassRoadmapMatrix from './ClassRoadmapMatrix.vue'
 import RoadmapLinkEditor, { type LinkDraft, type LinkKind, type LinkOption } from './RoadmapLinkEditor.vue'
 
 export interface RoadmapPhase {
@@ -23,6 +24,19 @@ interface Item {
   link_kind: LinkKind | null
   link_public_id: string | null
   link_url: string | null
+  assigned_count?: number
+  achieved_count?: number
+  good_count?: number
+  needs_practice_count?: number
+  not_assessed_count?: number
+}
+interface EvalLog {
+  status: string
+  score: string | null
+  feedback: string | null
+  evaluated_by_name: string | null
+  evaluated_at: string | null
+  change_reason: string | null
 }
 interface Student {
   public_id: string
@@ -45,6 +59,31 @@ const progress = ref<{ assigned_count: number; achieved_count: number; progress_
 const roster = ref<Student[]>([])
 const opened = ref('')
 const editing = ref('')
+const batchOpen = ref(false)
+const batch = ref({ students: [] as string[], status: 'ACHIEVED', score: '', feedback: '', overwrite: false })
+const historyDialog = ref<HTMLDialogElement>()
+const historyTitle = ref('')
+const historyLogs = ref<EvalLog[]>([])
+const historyBusy = ref(false)
+const todayStr = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date())
+const completedPhaseCount = computed(() => props.phases.filter(p => p.is_completed).length)
+const classProgressPercent = computed(() => props.phases.length ? Math.round((completedPhaseCount.value / props.phases.length) * 100) : 0)
+const currentPhase = computed(() => props.phases.find(p => !p.is_completed))
+const overduePhaseCount = computed(() => props.phases.filter(p => !p.is_completed && p.expected_completion_date && p.expected_completion_date < todayStr).length)
+
+async function openHistory(subItemId: string, student: Student) {
+  historyTitle.value = student.name
+  historyLogs.value = []
+  historyBusy.value = true
+  historyDialog.value?.showModal()
+  try {
+    historyLogs.value = await apiRequest<EvalLog[]>(`${url.value}/sub-items/${encodeURIComponent(subItemId)}/history/${encodeURIComponent(student.public_id)}`, { cache: 'no-store' })
+  } catch {
+    historyLogs.value = []
+  } finally {
+    historyBusy.value = false
+  }
+}
 const phaseTitle = ref('')
 const editingPhase = ref('')
 const phaseDraft = ref({ title: '', expected_completion_date: '', note: '' })
@@ -358,6 +397,7 @@ async function loadRoster(id: string) {
 }
 
 function openRoster(id: string) {
+  batchOpen.value = false
   if (opened.value === id) {
     opened.value = ''
     return
@@ -366,6 +406,29 @@ function openRoster(id: string) {
     await loadRoster(id)
     opened.value = id
     editing.value = ''
+  })
+}
+
+function startBatch() {
+  batch.value = { students: [], status: 'ACHIEVED', score: '', feedback: '', overwrite: false }
+  batchOpen.value = true
+}
+
+function saveBatch(id: string) {
+  return run(async () => {
+    const draft = batch.value
+    const result = await apiRequest<{ evaluated_count: number }>(`${url.value}/sub-items/${id}/evaluate-batch`, {
+      method: 'POST',
+      body: JSON.stringify({
+        overwrite_custom: draft.overwrite,
+        evaluations: draft.students.map(student_public_id => ({
+          student_public_id, status: draft.status, score: draft.score === '' ? null : String(draft.score), feedback: draft.feedback || null,
+        })),
+      }),
+    })
+    batchOpen.value = false
+    await loadRoster(id)
+    message.value = `Đã công bố đánh giá cho ${result.evaluated_count} học sinh.`
   })
 }
 
@@ -411,6 +474,24 @@ function saveEvaluation(id: string) {
       <button :class="button" :disabled="busy">Thêm giai đoạn</button>
     </form>
 
+    <div v-if="staff && phases.length" class="space-y-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <div>
+          <strong class="text-slate-900">Tiến độ lộ trình lớp: {{ classProgressPercent }}%</strong>
+          <span class="ml-2 text-xs text-slate-600">({{ completedPhaseCount }}/{{ phases.length }} giai đoạn hoàn thành)</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span v-if="overduePhaseCount" class="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-700">⚠️ {{ overduePhaseCount }} giai đoạn quá hạn</span>
+          <span v-else-if="completedPhaseCount === phases.length" class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">🎉 Đã hoàn thành toàn bộ lộ trình</span>
+        </div>
+      </div>
+      <progress class="w-full" max="100" :value="classProgressPercent" aria-label="Tiến độ lộ trình lớp">{{ classProgressPercent }}%</progress>
+      <p v-if="currentPhase" class="text-xs text-blue-700">
+        Đang học: <strong>{{ currentPhase.title }}</strong>
+        <span v-if="currentPhase.expected_completion_date"> · Dự kiến {{ currentPhase.expected_completion_date.split('-').reverse().join('/') }}</span>
+      </p>
+    </div>
+
     <div v-if="progress" class="rounded-xl border bg-white p-4 text-sm">
       <p>Tiến độ của bạn · {{ progress.achieved_count }}/{{ progress.assigned_count }} mục đạt yêu cầu</p>
       <progress class="mt-2 w-full" max="100" :value="progress.progress_percent" aria-label="Tiến độ lộ trình">{{ progress.progress_percent }}%</progress>
@@ -433,6 +514,7 @@ function saveEvaluation(id: string) {
         </div>
       </header>
       <div v-if="staff" class="flex flex-wrap gap-2">
+        <ClassRoadmapMatrix :endpoint="url" :phase="phase.public_id" :labels="statusLabels" />
         <button type="button" :class="button" :disabled="busy" @click="startPhaseEdit(phase)">Sửa giai đoạn</button>
         <button type="button" :class="button" :disabled="busy" @click="markPhase(phase)">{{ phase.is_completed ? 'Bỏ đánh dấu hoàn thành' : 'Đánh dấu hoàn thành' }}</button>
         <button type="button" :class="button" :disabled="busy || index === 0" @click="movePhase(phase, -1)">Chuyển lên</button>
@@ -474,7 +556,19 @@ function saveEvaluation(id: string) {
       <div v-for="(item, index) in (collapsed.has(phase.public_id) ? [] : phaseItems(phase.public_id))" :key="item.public_id"
         class="space-y-2 rounded-lg border p-3 text-sm"
         @dragover="allowDrop($event, 'item', phase.public_id)" @drop="drop($event, 'item', index, phase.public_id)">
-        <h4 class="break-words font-semibold">{{ item.title }} <span v-if="!item.is_active" class="rounded bg-slate-100 px-2 py-1 text-xs">Đã ẩn</span></h4>
+        <h4 class="break-words font-semibold">
+          {{ item.title }}
+          <span v-if="!item.is_active" class="ml-1 rounded bg-slate-100 px-2 py-0.5 text-xs">Đã ẩn</span>
+          <span v-if="item.expected_completion_date && item.expected_completion_date < todayStr && !phase.is_completed" class="ml-1 rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">Quá hạn</span>
+        </h4>
+        <div v-if="staff && (item.assigned_count ?? 0) > 0" class="flex flex-wrap gap-1.5 text-xs">
+          <span class="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-700">Giao: {{ item.assigned_count }} HS</span>
+          <span class="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">Đạt: {{ item.achieved_count ?? 0 }}</span>
+          <span class="rounded-full bg-blue-50 px-2 py-0.5 font-medium text-blue-700">Tốt: {{ item.good_count ?? 0 }}</span>
+          <span class="rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800">Cần luyện: {{ item.needs_practice_count ?? 0 }}</span>
+          <span class="rounded-full bg-slate-50 px-2 py-0.5 font-medium text-slate-600">Chưa ĐG: {{ item.not_assessed_count ?? 0 }}</span>
+          <span class="rounded-full bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">Tỷ lệ: {{ Math.round(((item.achieved_count ?? 0) / (item.assigned_count || 1)) * 100) }}%</span>
+        </div>
         <p v-if="item.description" class="whitespace-pre-wrap text-slate-700">{{ item.description }}</p>
         <p v-if="item.expected_completion_date">Hạn dự kiến · <time :datetime="item.expected_completion_date">{{ item.expected_completion_date.split('-').reverse().join('/') }}</time></p>
         <a v-if="item.link_kind === 'URL' && item.link_url" :href="item.link_url" target="_blank" rel="noopener noreferrer"
@@ -512,12 +606,40 @@ function saveEvaluation(id: string) {
           </form>
           <div v-if="opened === item.public_id" class="space-y-2">
             <p v-if="!roster.length" class="text-slate-600">Chưa có học sinh đang học được giao mục này.</p>
+            <button v-if="roster.length && !batchOpen" type="button" :class="button" :disabled="busy" @click="startBatch">Đánh giá hàng loạt</button>
+            <form v-if="batchOpen" class="space-y-2 rounded-lg border p-3" @submit.prevent="saveBatch(item.public_id)">
+              <fieldset class="max-h-36 overflow-y-auto">
+                <legend class="font-semibold">Học sinh áp dụng ({{ batch.students.length }}/{{ roster.length }})</legend>
+                <div class="my-1 flex gap-2">
+                  <button type="button" class="rounded border px-2 py-1 text-xs font-semibold" @click="batch.students = roster.map(s => s.public_id)">Chọn tất cả</button>
+                  <button type="button" class="rounded border px-2 py-1 text-xs font-semibold" @click="batch.students = []">Bỏ chọn</button>
+                </div>
+                <label v-for="student in roster" :key="student.public_id" class="flex min-h-[44px] items-center gap-2">
+                  <input v-model="batch.students" type="checkbox" :value="student.public_id"> {{ student.name }}
+                </label>
+              </fieldset>
+              <label class="block">Trạng thái đánh giá
+                <select v-model="batch.status" :class="input">
+                  <option v-for="(label, value) in statusLabels" :key="value" :value="value">{{ label }}</option>
+                </select>
+              </label>
+              <label class="block">Điểm hàng loạt <input v-model="batch.score" :class="input" type="number" min="0" max="100" step="0.01"></label>
+              <label class="block">Nhận xét hàng loạt <textarea v-model.trim="batch.feedback" :class="input" maxlength="2000" /></label>
+              <label class="flex min-h-[44px] items-center gap-2"><input v-model="batch.overwrite" type="checkbox"> Ghi đè điểm và nhận xét đã có</label>
+              <div class="flex flex-wrap gap-2">
+                <button type="submit" :class="button" :disabled="busy || !batch.students.length">Công bố đánh giá hàng loạt</button>
+                <button type="button" :class="button" :disabled="busy" @click="batchOpen = false">Hủy</button>
+              </div>
+            </form>
             <div v-for="student in roster" :key="student.public_id" class="border-t py-2">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <p>{{ student.name }} · {{ statusLabels[student.status ?? 'NOT_ASSESSED'] ?? student.status }}
                   <span v-if="student.status && !student.is_published"> · Nháp</span>
                 </p>
-                <button type="button" :class="button" :disabled="busy" @click="edit(student)">Sửa đánh giá</button>
+                <div class="flex flex-wrap gap-2">
+                  <button type="button" :class="button" :disabled="busy" @click="openHistory(item.public_id, student)">Lịch sử</button>
+                  <button type="button" :class="button" :disabled="busy" @click="edit(student)">Sửa đánh giá</button>
+                </div>
               </div>
               <form v-if="editing === student.public_id" class="space-y-2 py-2" @submit.prevent="saveEvaluation(item.public_id)">
                 <label class="block">Trạng thái <select v-model="evaluation.status" :class="input">
@@ -546,6 +668,24 @@ function saveEvaluation(id: string) {
         <button type="button" :class="[button, 'bg-red-700 text-white']" :disabled="busy" @click="remove">Xác nhận xóa lộ trình</button>
         <button type="button" :class="button" :disabled="busy" @click="confirmation?.close()">Hủy</button>
       </div>
+    </dialog>
+    <dialog ref="historyDialog" aria-labelledby="roadmap-history-title" class="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-lg space-y-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-xl backdrop:bg-slate-900/50">
+      <div class="flex items-center justify-between gap-2">
+        <h3 id="roadmap-history-title" class="font-bold text-slate-900">Lịch sử đánh giá · {{ historyTitle }}</h3>
+        <button type="button" :class="button" @click="historyDialog?.close()">Đóng</button>
+      </div>
+      <p v-if="historyBusy" role="status" class="text-sm text-slate-600">Đang tải lịch sử…</p>
+      <p v-else-if="!historyLogs.length" class="text-sm text-slate-600">Chưa có lịch sử đánh giá.</p>
+      <ul v-else class="divide-y divide-slate-200 text-sm">
+        <li v-for="(log, idx) in historyLogs" :key="idx" class="space-y-1 py-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-semibold">{{ statusLabels[log.status] ?? log.status }}<span v-if="log.score !== null"> · {{ log.score }} điểm</span></span>
+            <span v-if="log.evaluated_at" class="text-xs text-slate-500">{{ new Date(log.evaluated_at).toLocaleString('vi-VN') }}</span>
+          </div>
+          <p v-if="log.feedback" class="whitespace-pre-wrap text-slate-700">{{ log.feedback }}</p>
+          <p v-if="log.evaluated_by_name" class="text-xs text-slate-500">Người đánh giá: {{ log.evaluated_by_name }}</p>
+        </li>
+      </ul>
     </dialog>
   </section>
 </template>

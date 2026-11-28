@@ -35,6 +35,8 @@ Liên kết mục con lưu theo bản phát hành hoặc bài kiểm tra của �
 
 Xóa mục hoặc giai đoạn yêu cầu xác nhận. Dữ liệu đánh giá liên quan được xóa theo khóa ngoại hiện hữu. Các mục còn lại được đánh lại thứ tự trong cùng giao dịch.
 
+Ma trận theo giai đoạn hiển thị mục đã giao, trạng thái, điểm, nhận xét và tiến độ của học sinh đang hoạt động. Đánh giá hàng loạt chạy trong một giao dịch. Khi chưa chọn ghi đè, máy chủ giữ điểm và nhận xét đã có. Chỉ nhân sự lớp được mở ma trận hoặc ghi đánh giá.
+
 ## Phạm vi thay đổi học liệu
 
 `ClassDetail` của Laravel cho phép chọn từ kho và gỡ liên kết học liệu. Hai loại tài liệu gồm bản ghi `resources` và bài giảng có loại `DOCUMENT`. Rust tái sử dụng điểm vào xuất bản theo từng loại, bổ sung gỡ liên kết theo ULID của lớp và học liệu, lưu nội dung gốc trong kho. Vue phân loại bằng trường `lesson_type` trong API `materials`.
@@ -42,6 +44,8 @@ Xóa mục hoặc giai đoạn yêu cầu xác nhận. Dữ liệu đánh giá l
 Trình soạn ở trang lớp Laravel lưu Markdown vào `lessons.blocks`. Rust thêm tạo, mở và sửa bài giảng theo lớp, lưu nháp, xem trước Markdown đã làm sạch, và hiển thị video từ liên kết. API chi tiết chỉ trả nội dung công khai theo quyền và giữ các block ngoài nội dung khi lưu. Giáo viên tải nhiều tài liệu từ menu chung qua API lưu trữ có kiểm tra của Rust. Luồng tải lưu bước đã thành công để tránh tạo thêm bản ghi khi thử lại.
 
 Chủ tài liệu có thể sửa tiêu đề, chủ đề và mô tả trong tab Tài liệu. Danh sách hiện thông tin định dạng, dung lượng và ngày phát hành.
+
+Trình soạn bài giảng hỗ trợ tải tệp vào kho giáo viên hiện có và lưu liên kết theo ULID. API chỉ nhận tệp sẵn sàng, cùng chủ sở hữu và workspace. Học sinh mở hoặc tải qua quyền xem bài giảng đã xuất bản. Gỡ liên kết tệp mới thu hồi quyền qua bài giảng. Các block tệp Drive lịch sử tiếp tục được đọc qua luồng cũ.
 
 Ca Edge với PDF thật phát hiện phản hồi `private, max-age=300` khiến trình duyệt đọc lại tệp sau khi gỡ liên kết. Tải đầy đủ và tải theo khoảng byte dùng `private, no-store` để lần đọc kế tiếp kiểm tra lại quyền. Ca hồi quy yêu cầu trả `403` cho học sinh sau khi gỡ khỏi lớp.
 
@@ -51,9 +55,13 @@ Tác vụ `NEW` trong trang lớp. Danh sách giáo viên kiểm tra vai trò v�
 
 Tác vụ `MODIFY` cho phép giáo viên có quyền sửa bài tập và thiết lập lượt giao cùng lúc. Cập nhật dùng giao dịch, bảo toàn lượt giao và từ chối thang điểm thấp hơn điểm đã chấm. Gỡ lượt giao thực hiện đúng quan hệ xóa của Laravel, có bước xác nhận giải thích việc xóa bài nộp và điểm của lượt đó.
 
+Giáo viên có thể đính kèm tệp đề khi tạo bài, rồi thêm, thay hoặc gỡ toàn bộ tệp đề khi sửa bài đã giao. Bài nộp và điểm đã lưu được giữ nguyên. Học sinh chỉ tải tệp qua lượt giao mà mình được phép xem. Tệp đề và tệp bài giảng mới dùng kho giáo viên cục bộ. Giáo viên sở hữu bài giảng có thể gỡ liên kết của cả tệp mới và tệp lịch sử.
+
 Tác vụ `MODIFY` cho tab Kiểm tra bổ sung danh sách tự luận của đúng lớp vào tab giáo viên và giữ lớp đã chọn khi giao đề, nhập đề hoặc tạo tự luận. API lọc tự luận là tùy chọn và dùng quyền giáo viên của route hiện hữu. Luồng ghi tiếp tục qua API khảo thí hiện tại.
 
 Tác vụ `NEW` cho Quick Quiz bổ sung chọn nhiều ngân hàng, thiết lập và xác nhận có đề mẫu. Máy chủ kiểm tra số câu khả thi mà vẫn giữ trọn đoạn đọc, chấm theo tổng điểm 10 với điểm từng câu làm tròn hai chữ số như Laravel, và tái sử dụng lượt làm cùng hạn nộp do máy chủ quyết định. Lựa chọn giữ câu lấy mã gốc của lượt trước rồi tạo snapshot cho lượt mới. Điểm và đáp án của đề mới chỉ được công bố sau khi đóng. UI và API tạo đề đặt giới hạn 500 câu mỗi bài.
+
+Bù giờ và lượt làm ở tab Kiểm tra dùng cấu hình gốc của đợt giao để tính phần cộng thêm. Người sở hữu đề phải có quyền quản lý lớp trong workspace đang chọn. Máy chủ chỉ nhận học sinh đang thuộc lớp. Thay đổi cấu hình không tính lại hạn của lượt đang làm.
 
 ## Phạm vi thay đổi bảng điểm
 
@@ -63,8 +71,15 @@ Tác vụ `MODIFY` hiển thị từng bài và điểm tổng hợp theo `Grade
 
 Giáo viên mở lịch từ đầu trang lớp, thêm hoặc gỡ buổi học định kỳ, điền phòng và ghi chú. Máy chủ kiểm tra giờ kết thúc sau giờ bắt đầu và từ chối buổi định kỳ chồng giờ trong cùng ngày. Học sinh đang học chỉ được đọc lịch. Lưu lịch hằng tuần tác động đến buổi định kỳ đang hoạt động. Lịch theo ngày cụ thể và lịch đã ngừng giữ theo bản ghi hiện hữu.
 
+## Phạm vi thay đổi nhân sự và ảnh bìa
+
+Người phụ trách chính thêm đồng giáo viên hoặc trợ giảng theo email và chỉ quản lý người có hồ sơ giáo viên đang hoạt động. Chuyển phụ trách cập nhật hai vai trò trong cùng giao dịch, kiểm tra hạn mức lớp hoạt động của người nhận và cập nhật bộ đếm. Gỡ khỏi lớp thu hồi tư cách nhân sự lớp. Điều kiện người phụ trách chính là giới hạn của bản Rust cho thao tác cấp quyền và chuyển người phụ trách.
+
+Ảnh bìa hỗ trợ định dạng JPEG, PNG và WebP tối đa 5 MiB, chọn vị trí và thu phóng, mã hóa lại thành JPEG 1200 × 320. Học sinh đọc ảnh qua quyền xem lớp. Ảnh cũ lưu bằng Drive được tra cứu theo kho lịch sử. Tải ảnh mới dùng kho cục bộ của ứng dụng.
+
 ## Phạm vi thay đổi nhận xét
 
 Tác vụ `INCIDENT` xử lý lỗi khi lưu lần hai cùng kỳ. Laravel cập nhật theo khóa lớp, học sinh và kỳ, trong khi Rust luôn chèn mới và vướng ràng buộc duy nhất. Cập nhật hoặc tạo theo khóa hiện hữu, giữ ULID và xác nhận học sinh đang hoạt động. Vue cho phép chọn bản ghi đã có để sửa và hiển thị lỗi lưu tại biểu mẫu.
 
-Giáo viên mở nhận xét theo đợt để chọn kỳ, sửa nhiều dòng và xem lịch sử của từng học sinh. Tự lưu gộp các dòng đã đổi sau khi ngừng nhập. Lưu tất cả dùng cùng API theo lớp. API hàng loạt xử lý trong giao dịch và chỉ ghi cho học sinh còn hoạt động trong lớp. Ảnh PNG cá nhân hoặc cả lớp được tạo trong trình duyệt. Bản toàn lớp phân trang theo số học sinh và độ dài nhận xét. Thông báo nhận xét mới còn mở.
+Giáo viên mở nhận xét theo đợt để chọn kỳ, sửa nhiều dòng và xem lịch sử của từng học sinh. Tự lưu gộp các dòng đã đổi sau khi ngừng nhập. Lưu tất cả dùng cùng API theo lớp. API hàng loạt xử lý trong giao dịch và chỉ ghi cho học sinh còn hoạt động trong lớp. Ảnh PNG cá nhân hoặc cả lớp được tạo trong trình duyệt. Bản toàn lớp phân trang theo số học sinh và độ dài nhận xét.
+Giáo viên có thể dùng lại nội dung từ một nhận xét trong lịch sử cho kỳ đang mở. Lưu nhận xét riêng tạo thông báo cho đúng học sinh và dẫn đến tab Nhận xét. Thông báo không chứa nội dung nhận xét, và ghi lại liên tiếp trong 10 giây chỉ tạo một thông báo. Lưu theo đợt giữ cách xử lý không gửi thông báo của Laravel.

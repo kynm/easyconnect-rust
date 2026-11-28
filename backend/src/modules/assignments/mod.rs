@@ -145,6 +145,8 @@ pub struct CreateAssignmentRequest {
     pub submission_type: Option<String>,
     /// "HOMEWORK" or "ESSAY"
     pub assignment_type: Option<String>,
+    #[serde(default)]
+    pub file_public_ids: Vec<String>,
 }
 
 #[utoipa::path(post, path = "/api/v1/assignments", request_body = CreateAssignmentRequest, responses((status = 200, body = ApiResponse<AssignmentDto>)))]
@@ -174,11 +176,18 @@ pub async fn create_assignment(
             "Loại bài tập chỉ hỗ trợ HOMEWORK hoặc ESSAY.".to_string(),
         ));
     }
+    if assignment_type != "HOMEWORK" && !payload.file_public_ids.is_empty() {
+        return Err(AppError::Validation(
+            "Dùng biểu mẫu tự luận để tải tệp đề tự luận.".into(),
+        ));
+    }
 
+    let mut tx = state.db.begin().await?;
+    let files = essays::homework_files(&mut tx, &auth, payload.file_public_ids).await?;
     let public_id = new_public_id();
     sqlx::query(
-        "INSERT INTO assignments (public_id, owner_teacher_id, workspace_id, title, description, topic, max_score, submission_type, type, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
+        "INSERT INTO assignments (public_id, owner_teacher_id, workspace_id, title, description, topic, max_score, submission_type, type, attachments, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
     )
     .bind(&public_id)
     .bind(auth.user_id)
@@ -189,8 +198,10 @@ pub async fn create_assignment(
     .bind(max_score)
     .bind(&submission_type)
     .bind(&assignment_type)
-    .execute(&state.db)
+    .bind((!files.is_empty()).then_some(sqlx::types::Json(files)))
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     Ok(Json(ApiResponse::ok(AssignmentDto {
         public_id,

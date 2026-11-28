@@ -44,23 +44,63 @@ const exportError = ref('')
 const field = 'min-h-[44px] rounded-xl border border-slate-300 px-3 py-2 text-sm'
 const button = 'min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm font-semibold text-blue-700 disabled:opacity-50'
 const types = { MONTHLY: 'Hàng tháng', WEEKLY: 'Hàng tuần', MID_TERM: 'Giữa kỳ', END_TERM: 'Cuối kỳ', SEMESTER: 'Học kỳ', CUSTOM: 'Tùy chọn' }
-const available = computed(() => Array.from(new Map(props.comments.map(row => [row.period_key, row])).values()))
+const serverPeriods = ref<{ period_key: string; period_type: string; title: string | null; comment_date: string | null }[]>([])
+const studentSearch = ref('')
+const normalizeText = (v: string) => v.trim().toLocaleLowerCase('vi').normalize('NFD').replace(/\p{Diacritic}/gu, '').replaceAll('đ', 'd')
+const filteredStudents = computed(() => {
+  const q = normalizeText(studentSearch.value)
+  return q ? props.students.filter(s => normalizeText(s.name).includes(q)) : props.students
+})
+const available = computed(() => {
+  const map = new Map<string, { period_key: string; title: string | null }>()
+  for (const p of serverPeriods.value) map.set(p.period_key, { period_key: p.period_key, title: p.title })
+  for (const row of props.comments) if (!map.has(row.period_key)) map.set(row.period_key, { period_key: row.period_key, title: row.title })
+  return Array.from(map.values())
+})
 let timer: ReturnType<typeof setTimeout> | undefined
 
-function loadPeriod() {
-  const existing = props.comments.filter(row => row.period_key === period.value.period_key)
-  values.value = Object.fromEntries(existing.map(row => [row.student_public_id, row.comment ?? '']))
-  const row = existing[0]
-  period.value.period_type = row?.period_type ?? 'MONTHLY'
-  period.value.title = row?.title ?? ''
-  period.value.comment_date = row?.comment_date ?? today
+async function loadPeriod() {
   status.value = ''
   error.value = ''
+  const key = period.value.period_key.trim()
+  let existing = props.comments.filter(row => row.period_key === key)
+  if (key) {
+    try {
+      existing = await apiRequest<Comment[]>(`${props.endpoint}/comments?period_key=${encodeURIComponent(key)}`, { cache: 'no-store' })
+    } catch {
+      // Fallback to already loaded comments
+    }
+  }
+  values.value = Object.fromEntries(existing.map(row => [row.student_public_id, row.comment ?? '']))
+  const row = existing[0]
+  if (row) {
+    period.value.period_type = row.period_type ?? 'MONTHLY'
+    period.value.title = row.title ?? ''
+    period.value.comment_date = row.comment_date ?? today
+  }
 }
 
-function open() {
-  loadPeriod()
+async function open() {
   dialog.value?.showModal()
+  try {
+    serverPeriods.value = await apiRequest<{ period_key: string; period_type: string; title: string | null; comment_date: string | null }[]>(
+      `${props.endpoint}/comments/periods`, { cache: 'no-store' }
+    )
+  } catch {
+    serverPeriods.value = []
+  }
+  await loadPeriod()
+}
+
+async function copyText(student: Student) {
+  const text = values.value[student.user_public_id]?.trim()
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(`${student.name}: ${text}`)
+    status.value = `Đã sao chép nhận xét của ${student.name}.`
+  } catch {
+    status.value = 'Không thể sao chép tự động.'
+  }
 }
 
 function discard() {
@@ -75,10 +115,20 @@ function schedule() {
 }
 
 function change(student: string, event: Event) {
-  values.value[student] = (event.target as HTMLTextAreaElement).value
+  setComment(student, (event.target as HTMLTextAreaElement).value)
+}
+
+function setComment(student: string, value: string) {
+  values.value[student] = value
   dirty.value.add(student)
   status.value = 'Có thay đổi chưa lưu.'
   schedule()
+}
+
+function reuseComment(row: Comment) {
+  if (!period.value.period_key.trim() || !row.comment?.trim() || row.period_key === period.value.period_key) return
+  setComment(row.student_public_id, row.comment)
+  historyDialog.value?.close()
 }
 
 async function save() {
@@ -222,18 +272,25 @@ onUnmounted(() => {
       </div>
       <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
       <p v-if="!students.length" class="text-sm text-slate-600">Lớp chưa có học sinh đang hoạt động.</p>
-      <ul v-else class="divide-y divide-slate-200">
-        <li v-for="student in students" :key="student.user_public_id" class="space-y-1 py-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <label :for="`period-comment-${student.user_public_id}`" class="font-semibold">{{ student.name }}</label>
-            <div class="flex flex-wrap gap-2">
-              <button type="button" :class="button" @click="showHistory(student)">Lịch sử</button>
-              <button type="button" :class="button" @click="showImages(student)">Xuất ảnh</button>
+      <template v-else>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <input v-model="studentSearch" type="search" placeholder="Tìm học sinh..." aria-label="Tìm học sinh trong đợt nhận xét" :class="[field, 'min-w-0 flex-1']" />
+          <span class="text-xs font-semibold text-slate-600">Hiển thị {{ filteredStudents.length }}/{{ students.length }} học sinh</span>
+        </div>
+        <ul class="divide-y divide-slate-200">
+          <li v-for="student in filteredStudents" :key="student.user_public_id" class="space-y-1 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label :for="`period-comment-${student.user_public_id}`" class="font-semibold">{{ student.name }}</label>
+              <div class="flex flex-wrap gap-2">
+                <button v-if="values[student.user_public_id]?.trim()" type="button" :class="button" @click="copyText(student)">Copy chữ</button>
+                <button type="button" :class="button" @click="showHistory(student)">Lịch sử</button>
+                <button type="button" :class="button" @click="showImages(student)">Xuất ảnh</button>
+              </div>
             </div>
-          </div>
-          <textarea :id="`period-comment-${student.user_public_id}`" :value="values[student.user_public_id]" rows="2" maxlength="10000" :disabled="!period.period_key" :class="[field, 'w-full']" @input="change(student.user_public_id, $event)" />
-        </li>
-      </ul>
+            <textarea :id="`period-comment-${student.user_public_id}`" :value="values[student.user_public_id]" rows="2" maxlength="10000" :disabled="!period.period_key" :class="[field, 'w-full']" @input="change(student.user_public_id, $event)" />
+          </li>
+        </ul>
+      </template>
     </div>
   </dialog>
   <dialog ref="historyDialog" aria-labelledby="comment-history-title" class="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-2xl bg-white p-4 shadow-xl backdrop:bg-slate-900/50">
@@ -248,6 +305,8 @@ onUnmounted(() => {
       <li v-for="row in history" :key="row.public_id" class="space-y-1 py-3">
         <h4 class="font-semibold">{{ row.title || row.period_key }}</h4>
         <p class="whitespace-pre-wrap break-words text-sm">{{ row.comment }}</p>
+        <button v-if="row.comment?.trim() && row.period_key !== period.period_key && period.period_key"
+          type="button" :class="button" @click="reuseComment(row)">Dùng nhận xét này cho kỳ đang mở</button>
       </li>
     </ul>
   </dialog>

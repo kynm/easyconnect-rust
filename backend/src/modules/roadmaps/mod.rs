@@ -9,11 +9,13 @@ use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::FromRow;
+use sqlx::{FromRow, MySqlConnection};
+use std::collections::HashSet;
 use utoipa::ToSchema;
 use validator::Validate;
 
 mod gradebook;
+mod matrix;
 mod phases;
 mod sub_items;
 
@@ -21,6 +23,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(phases::router())
         .merge(sub_items::router())
+        .merge(matrix::router())
         .route("/api/v1/schedules", get(student_weekly_schedules))
         .route(
             "/api/v1/classes/{class_public_id}/roadmap",
@@ -33,6 +36,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/classes/{class_public_id}/roadmap/sub-items/{sub_item_public_id}/evaluate",
             post(evaluate_sub_item),
+        )
+        .route(
+            "/api/v1/classes/{class}/roadmap/sub-items/{item}/evaluate-batch",
+            post(evaluate_batch),
         )
         .route(
             "/api/v1/classes/{class_public_id}/gradebook",
@@ -276,6 +283,7 @@ pub async fn student_my_roadmap_progress(
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct EvaluateSubItemRequest {
+    #[serde(alias = "public_id")]
     pub student_public_id: String,
     pub status: String,
     pub score: Option<Decimal>,
@@ -303,16 +311,93 @@ pub async fn evaluate_sub_item(
         ));
     }
 
+    let mut tx = state.db.begin().await?;
+    let class_id = phases::lock_staff_class(&mut tx, &auth, &class_public_id).await?;
+    let item = evaluation_item(&mut tx, class_id, &sub_item_public_id).await?;
+    let status = save_evaluation(&mut tx, class_id, item, auth.user_id, payload, false).await?;
+    tx.commit().await?;
+    Ok(Json(ApiResponse::ok(
+        json!({"evaluated":true, "status":status}),
+    )))
+}
+
+#[derive(Deserialize)]
+struct BatchEvaluations {
+    evaluations: Vec<EvaluateSubItemRequest>,
+    #[serde(default)]
+    overwrite_custom: bool,
+}
+
+async fn evaluate_batch(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, item)): Path<(String, String)>,
+    Json(mut payload): Json<BatchEvaluations>,
+) -> AppResult<Json<ApiResponse<serde_json::Value>>> {
+    let mut tx = state.db.begin().await?;
+    let class_id = phases::lock_staff_class(&mut tx, &auth, &class).await?;
+    let item = evaluation_item(&mut tx, class_id, &item).await?;
+    let mut ids = HashSet::new();
+    if payload.evaluations.is_empty()
+        || payload
+            .evaluations
+            .iter()
+            .any(|row| !ids.insert(&row.student_public_id))
+    {
+        return Err(AppError::Validation(
+            "Chọn ít nhất một học sinh và mỗi học sinh chỉ được đánh giá một lần.".into(),
+        ));
+    }
+    let count = payload.evaluations.len();
+    payload
+        .evaluations
+        .sort_by(|left, right| left.student_public_id.cmp(&right.student_public_id));
+    for mut row in payload.evaluations {
+        row.is_published = Some(true);
+        row.overwrite_custom = Some(payload.overwrite_custom);
+        row.change_reason = Some("Đánh giá hàng loạt".into());
+        save_evaluation(&mut tx, class_id, item, auth.user_id, row, true).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(ApiResponse::ok(json!({"evaluated_count":count}))))
+}
+
+async fn evaluation_item(conn: &mut MySqlConnection, class: u64, item: &str) -> AppResult<u64> {
+    let missing = || AppError::NotFound("Không tìm thấy mục lộ trình.".into());
+    if !is_valid_public_id(item) {
+        return Err(missing());
+    }
+    sqlx::query_scalar("SELECT id FROM class_roadmap_sub_items WHERE public_id = ? AND class_id = ? AND is_active = 1 FOR UPDATE")
+        .bind(item).bind(class).fetch_optional(conn).await?.ok_or_else(missing)
+}
+
+async fn save_evaluation(
+    conn: &mut MySqlConnection,
+    class_id: u64,
+    sub_item_id: u64,
+    teacher: u64,
+    payload: EvaluateSubItemRequest,
+    bulk: bool,
+) -> AppResult<String> {
     let status_upper = payload.status.trim().to_ascii_uppercase();
-    if !matches!(
-        status_upper.as_str(),
-        "NOT_ASSESSED" | "ACHIEVED" | "EXCELLENT" | "NEEDS_PRACTICE" | "EXEMPTED" | "COMPLETED"
-    ) || payload.score.is_some_and(|score| {
-        score < Decimal::ZERO || score > Decimal::new(99_999, 2) || score.normalize().scale() > 2
-    }) || payload
-        .feedback
-        .as_ref()
-        .is_some_and(|value| value.chars().count() > 2000)
+    let score_max = if bulk {
+        Decimal::new(100, 0)
+    } else {
+        Decimal::new(99_999, 2)
+    };
+    if !is_valid_public_id(&payload.student_public_id)
+        || !matches!(
+            status_upper.as_str(),
+            "NOT_ASSESSED" | "ACHIEVED" | "EXCELLENT" | "NEEDS_PRACTICE" | "EXEMPTED" | "COMPLETED"
+        )
+        || payload.score.is_some_and(|score| {
+            score < Decimal::ZERO || score > score_max || score.normalize().scale() > 2
+        })
+        || (bulk && status_upper == "COMPLETED")
+        || payload
+            .feedback
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > 2000)
         || payload
             .change_reason
             .as_ref()
@@ -322,18 +407,6 @@ pub async fn evaluate_sub_item(
             "Kiểm tra trạng thái, điểm và nội dung đánh giá.".into(),
         ));
     }
-    let class_id = require_class_staff(&state, &auth, &class_public_id).await?;
-    let mut tx = state.db.begin().await?;
-
-    let sub_item_id: u64 = sqlx::query_scalar(
-        "SELECT id FROM class_roadmap_sub_items WHERE public_id = ? AND class_id = ? AND is_active = 1 FOR UPDATE",
-    )
-    .bind(&sub_item_public_id)
-    .bind(class_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Không tìm thấy mục lộ trình.".to_string()))?;
-
     let student_id: u64 = sqlx::query_scalar(
         "SELECT u.id FROM users u
          JOIN class_members cm ON cm.user_id = u.id AND cm.class_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE'
@@ -343,7 +416,7 @@ pub async fn evaluate_sub_item(
     .bind(class_id)
     .bind(sub_item_id)
     .bind(&payload.student_public_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| AppError::Forbidden("Mục chưa được giao cho học sinh đang hoạt động trong lớp này.".to_string()))?;
 
@@ -360,11 +433,12 @@ pub async fn evaluate_sub_item(
     )
     .bind(sub_item_id)
     .bind(student_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await?;
 
     let is_pub = i8::from(payload.is_published.unwrap_or(true));
     let overwrite = payload.overwrite_custom.unwrap_or(false);
+    let assessed = !bulk || status_upper != "NOT_ASSESSED";
 
     let (eval_id, final_score, final_feedback) = if let Some(ev) = existing {
         let next_score = if overwrite || ev.score.is_none() {
@@ -379,23 +453,24 @@ pub async fn evaluate_sub_item(
         };
         sqlx::query(
             "UPDATE roadmap_sub_item_evaluations
-             SET status = ?, score = ?, feedback = ?, is_published = ?, evaluated_at = NOW(), evaluated_by = ?, updated_at = NOW()
+             SET status = ?, score = ?, feedback = ?, is_published = ?, evaluated_at = IF(?, NOW(), NULL), evaluated_by = ?, updated_at = NOW()
              WHERE id = ?",
         )
         .bind(&status_upper)
         .bind(next_score)
         .bind(next_feedback.as_deref())
         .bind(is_pub)
-        .bind(auth.user_id)
+        .bind(assessed)
+        .bind(assessed.then_some(teacher))
         .bind(ev.id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
         (ev.id, next_score, next_feedback)
     } else {
         let eval_pub = new_public_id();
         let res = sqlx::query(
             "INSERT INTO roadmap_sub_item_evaluations (public_id, class_id, sub_item_id, student_id, status, score, feedback, evaluated_at, evaluated_by, is_published, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, NOW(), NOW())",
+             VALUES (?, ?, ?, ?, ?, ?, ?, IF(?, NOW(), NULL), ?, ?, NOW(), NOW())",
         )
         .bind(&eval_pub)
         .bind(class_id)
@@ -404,9 +479,10 @@ pub async fn evaluate_sub_item(
         .bind(&status_upper)
         .bind(payload.score)
         .bind(payload.feedback.as_deref())
-        .bind(auth.user_id)
+        .bind(assessed)
+        .bind(assessed.then_some(teacher))
         .bind(is_pub)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
         (
             res.last_insert_id(),
@@ -416,7 +492,8 @@ pub async fn evaluate_sub_item(
     };
 
     // Immutable history log (EC-ROADMAP-003)
-    sqlx::query(
+    if assessed {
+        sqlx::query(
         "INSERT INTO roadmap_evaluation_logs (evaluation_id, sub_item_id, student_id, status, score, feedback, evaluated_by, evaluated_at, change_reason, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?, NOW())",
     )
@@ -426,26 +503,22 @@ pub async fn evaluate_sub_item(
     .bind(&status_upper)
     .bind(final_score)
     .bind(final_feedback.as_deref())
-    .bind(auth.user_id)
+    .bind(teacher)
     .bind(payload.change_reason.as_deref())
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
+    }
 
     if is_pub != 0 {
         sqlx::query("UPDATE roadmap_sub_item_students SET is_exempted = ?, updated_at = NOW() WHERE sub_item_id = ? AND student_id = ?")
             .bind(status_upper == "EXEMPTED")
             .bind(sub_item_id)
             .bind(student_id)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
     }
 
-    tx.commit().await?;
-
-    Ok(Json(ApiResponse::ok(json!({
-        "evaluated": true,
-        "status": status_upper
-    }))))
+    Ok(status_upper)
 }
 
 #[derive(Debug, Deserialize)]

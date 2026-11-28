@@ -44,7 +44,107 @@ export interface ClassItem {
   join_policy: string
   status: string
   member_role: string
+  has_cover?: boolean
+  public_roadmap?: boolean
+  allow_student_posts?: boolean
+  owner_teacher_name?: string | null
 }
+
+export interface SubscriptionSummary {
+  package_code: string
+  package_name: string
+  status: string
+  max_active_classes: number | null
+  active_classes_count: number
+  storage_used_bytes: number
+  expires_at: string | null
+}
+
+export interface DashboardQuota {
+  package_code: string
+  package_name: string
+  active_classes_count: number
+  max_active_classes: number | null
+  percent: number
+}
+
+export interface DashboardClassItem {
+  public_id: string
+  name: string
+  class_code: string
+  subject: string | null
+  grade: string | null
+  school_year: string | null
+  status: string
+  member_role: string
+  is_owner: boolean
+  owner_name: string
+  has_cover: boolean
+  students_count: number
+  assignments_count: number
+  schedule_summary: string[]
+}
+
+export interface UpcomingLessonItem {
+  class_public_id: string
+  class_name: string
+  schedule_public_id: string
+  day_of_week: number
+  date: string
+  start_time: string
+  end_time: string
+  starts_at: string
+  ends_at: string
+  room: string | null
+  note: string | null
+  status: 'ongoing' | 'today' | 'upcoming'
+  days_until: number
+}
+
+export interface RecentQuizItem {
+  public_id: string
+  quiz_title: string
+  class_public_id: string
+  class_name: string
+  duration_minutes: number | null
+  close_at: string | null
+}
+
+export interface RecentActivityItem {
+  action: string
+  created_at: string | null
+}
+
+export interface TeacherDashboardStats {
+  active_classes: number
+  owned_active_classes: number
+  max_active_classes: number | null
+  total_students: number
+  unique_students: number
+  pending_submissions: number
+  pending_join_requests: number
+  total_quizzes: number
+  total_assignments: number
+}
+
+export interface TeacherDashboardPayload {
+  role: 'teacher'
+  standalone: boolean
+  stats: TeacherDashboardStats
+  quota: DashboardQuota
+  classes: DashboardClassItem[]
+  upcoming_lessons: UpcomingLessonItem[]
+  recent_quizzes: RecentQuizItem[]
+  recent_activities: RecentActivityItem[]
+}
+
+export interface StudentDashboardPayload {
+  role: 'student'
+  standalone: boolean
+  stats: Record<string, number>
+}
+
+export type DashboardPayload = TeacherDashboardPayload | StudentDashboardPayload
 
 const anonymousWrites = new Set([
   '/api/v1/auth/login',
@@ -86,6 +186,12 @@ async function request(url: string, init: RequestInit, headers: Headers) {
   }
   if (sameOriginApi && endpoint.pathname === sessionEndpoint) {
     csrf = res.ok ? res.headers.get(csrfHeader) : null
+  }
+  if (sameOriginApi && res.status === 401) {
+    csrf = null
+    if (!anonymousWrites.has(endpoint.pathname) && endpoint.pathname !== sessionEndpoint) {
+      window.dispatchEvent(new CustomEvent('ec:unauthorized'))
+    }
   }
   return res
 }

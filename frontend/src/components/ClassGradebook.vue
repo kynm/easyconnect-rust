@@ -12,8 +12,15 @@ interface Header {
 interface GradebookRow {
   student_public_id: string
   student_name: string
+  student_email?: string | null
+  student_avatar_url?: string | null
   cells: { score: string | null; status: string }[]
   overall_average: string
+}
+
+function fmtScore(val: string | number) {
+  const n = Number(val)
+  return Number.isNaN(n) ? String(val) : String(Number(n.toFixed(2)))
 }
 
 interface Pagination {
@@ -71,14 +78,23 @@ const kindLabels = { HOMEWORK: 'Bài tập', ESSAY: 'Kiểm tra tự luận', QU
         </thead>
         <tbody>
           <tr v-for="student in rows" :key="student.student_public_id" class="border-t border-slate-100">
-            <th scope="row" class="sticky left-0 z-10 max-w-36 break-words bg-white p-3 font-semibold">{{ student.student_name }}</th>
+            <th scope="row" class="sticky left-0 z-10 max-w-44 break-words bg-white p-3 text-left font-semibold">
+              <div class="flex items-center gap-2">
+                <img v-if="student.student_avatar_url" :src="student.student_avatar_url" alt="" class="h-7 w-7 shrink-0 rounded-full object-cover" />
+                <span v-else class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">{{ student.student_name.slice(0, 1).toUpperCase() }}</span>
+                <div class="min-w-0">
+                  <div class="truncate">{{ student.student_name }}</div>
+                  <div v-if="student.student_email" class="truncate text-xs font-normal text-slate-500">{{ student.student_email }}</div>
+                </div>
+              </div>
+            </th>
             <td v-for="(cell, index) in student.cells" :key="index" class="p-3 text-center"
               :class="{ 'bg-blue-50/50': headers[index]?.kind === 'QUIZ' }">
-              <strong v-if="cell.score !== null">{{ Number(cell.score).toFixed(2) }}</strong>
+              <strong v-if="cell.score !== null">{{ fmtScore(cell.score) }}</strong>
               <span v-else-if="cell.status === 'SUBMITTED'" class="whitespace-nowrap rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800">Chờ chấm</span>
               <span v-else aria-label="Chưa có điểm">—</span>
             </td>
-            <td class="bg-blue-50/50 p-3 text-center font-bold text-blue-800">{{ Number(student.overall_average).toFixed(2) }}</td>
+            <td class="bg-blue-50/50 p-3 text-center font-bold text-blue-800">{{ fmtScore(student.overall_average) }}</td>
           </tr>
         </tbody>
       </table>

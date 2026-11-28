@@ -1,4 +1,4 @@
-use super::{active_class_count, active_class_limit};
+use super::{active_class_count, active_class_limit, dashboard};
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
@@ -6,7 +6,7 @@ use crate::modules::examinations::extra::load_student_attempt_results;
 use crate::security::audit::record_audit;
 use crate::security::crypto::{decrypt_token_compat, encrypt_gcm};
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::header::CACHE_CONTROL;
 use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
@@ -61,6 +61,10 @@ pub fn extra_router() -> Router<AppState> {
             get(list_student_comments).post(create_student_comment),
         )
         .route(
+            "/api/v1/classes/{public_id}/comments/periods",
+            get(list_comment_periods),
+        )
+        .route(
             "/api/v1/classes/{public_id}/comments/bulk",
             post(save_comments_bulk),
         )
@@ -72,7 +76,7 @@ pub fn extra_router() -> Router<AppState> {
             "/api/v1/classes/{public_id}/learning-summary",
             get(class_learning_summary),
         )
-        .route("/api/v1/dashboard", get(unified_dashboard))
+        .route("/api/v1/dashboard", get(dashboard::unified_dashboard))
         .route("/api/v1/learning/results", get(learning_results_overview))
         .route(
             "/api/v1/learning/results/{class_public_id}",
@@ -758,14 +762,58 @@ pub struct StudentCommentDto {
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CommentListQuery {
+    pub period_key: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct CommentPeriodSummary {
+    pub period_key: String,
+    pub period_type: String,
+    pub title: Option<String>,
+    pub comment_date: Option<NaiveDate>,
+    pub count: i64,
+}
+
+pub async fn list_comment_periods(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class_pub): Path<String>,
+) -> AppResult<Json<ApiResponse<Vec<CommentPeriodSummary>>>> {
+    let cid = staff_class_in_workspace(&state, &auth, &class_pub).await?;
+    let rows = sqlx::query_as::<_, CommentPeriodSummary>(
+        "SELECT sc.period_key,
+                MAX(sc.period_type) AS period_type,
+                MAX(sc.title) AS title,
+                MAX(sc.comment_date) AS comment_date,
+                COUNT(*) AS count
+         FROM student_comments sc
+         WHERE sc.class_id = ?
+         GROUP BY sc.period_key
+         ORDER BY MAX(sc.comment_date) DESC, MAX(sc.created_at) DESC
+         LIMIT 200",
+    )
+    .bind(cid)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(ApiResponse::ok(rows)))
+}
+
 pub async fn list_student_comments(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(class_pub): Path<String>,
+    Query(query): Query<CommentListQuery>,
 ) -> AppResult<Json<ApiResponse<Vec<StudentCommentDto>>>> {
     if !is_valid_public_id(&class_pub) {
         return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
     }
+    let period_filter = query
+        .period_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let rows = if auth.require_role("teacher").is_ok() {
         let cid = staff_class_in_workspace(&state, &auth, &class_pub).await?;
@@ -775,10 +823,12 @@ pub async fn list_student_comments(
              FROM student_comments sc
              JOIN users s ON s.id = sc.student_id
              JOIN users t ON t.id = sc.teacher_id
-             WHERE sc.class_id = ?
-             ORDER BY sc.comment_date DESC, sc.created_at DESC LIMIT 200",
+             WHERE sc.class_id = ? AND (? IS NULL OR sc.period_key = ?)
+             ORDER BY sc.comment_date DESC, sc.created_at DESC LIMIT 500",
         )
         .bind(cid)
+        .bind(period_filter)
+        .bind(period_filter)
         .fetch_all(&state.db)
         .await?
     } else {
@@ -800,11 +850,13 @@ pub async fn list_student_comments(
              FROM student_comments sc
              JOIN users s ON s.id = sc.student_id
              JOIN users t ON t.id = sc.teacher_id
-             WHERE sc.class_id = ? AND sc.student_id = ?
-             ORDER BY sc.comment_date DESC, sc.id DESC LIMIT 100",
+             WHERE sc.class_id = ? AND sc.student_id = ? AND (? IS NULL OR sc.period_key = ?)
+             ORDER BY sc.comment_date DESC, sc.id DESC LIMIT 200",
         )
         .bind(cid)
         .bind(auth.user_id)
+        .bind(period_filter)
+        .bind(period_filter)
         .fetch_all(&state.db)
         .await?
     };
@@ -969,7 +1021,59 @@ pub async fn create_student_comment(
     )
     .await;
 
+    if notify_comment(&state, class_id, &class_pub, auth.user_id, student_id)
+        .await
+        .is_err()
+    {
+        tracing::warn!("Không thể tạo thông báo nhận xét học sinh");
+    }
     Ok(Json(ApiResponse::ok(json!({ "public_id": public_id }))))
+}
+
+async fn notify_comment(
+    state: &AppState,
+    class: u64,
+    public_id: &str,
+    teacher: u64,
+    student: u64,
+) -> AppResult<()> {
+    let mut tx = state.db.begin().await?;
+    let active: Option<u64> = sqlx::query_scalar(
+        "SELECT id FROM class_members WHERE class_id = ? AND user_id = ? AND role = 'STUDENT'
+         AND status = 'ACTIVE' LIMIT 1 FOR UPDATE",
+    )
+    .bind(class)
+    .bind(student)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if active.is_none() {
+        return Ok(());
+    }
+    let action = format!("/student/classes/{public_id}?tab=comments");
+    let duplicate: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notification_recipients r JOIN notifications n ON n.id = r.notification_id
+         WHERE r.user_id = ? AND n.action_url = ? AND n.type = 'learning'
+           AND n.title = 'Nhận xét mới từ giáo viên' AND n.created_at > NOW() - INTERVAL 10 SECOND)",
+    ).bind(student).bind(&action).fetch_one(&mut *tx).await?;
+    if duplicate {
+        return Ok(());
+    }
+    let id = sqlx::query(
+        "INSERT INTO notifications (public_id, created_by, workspace_id, type, priority, title, body, action_url,
+            target_type, status, sent_at, total_recipients, read_count, created_at, updated_at)
+         SELECT ?, ?, c.workspace_id, 'learning', 'normal', 'Nhận xét mới từ giáo viên',
+            'Giáo viên đã lưu nhận xét học tập cho bạn.', ?, 'specific_users', 'SENT', NOW(), 1, 0, NOW(), NOW()
+         FROM classes c WHERE c.id = ?",
+    ).bind(new_public_id()).bind(teacher).bind(&action).bind(class).execute(&mut *tx).await?.last_insert_id();
+    sqlx::query(
+        "INSERT INTO notification_recipients (public_id, notification_id, user_id, delivered_at, created_at, updated_at)
+         VALUES (?, ?, ?, NOW(), NOW(), NOW())",
+    ).bind(new_public_id()).bind(id).bind(student).execute(&mut *tx).await?;
+    if crate::modules::notifications::web_push::configuration(&state.config).is_some() {
+        crate::modules::notifications::web_push::enqueue(&mut tx, id).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1121,85 +1225,6 @@ pub async fn class_learning_summary(
     Ok(Json(ApiResponse::ok(json!({ "students": rows }))))
 }
 
-pub async fn unified_dashboard(
-    State(state): State<AppState>,
-    auth: AuthContext,
-) -> AppResult<Json<ApiResponse<Value>>> {
-    let role = auth
-        .active_workspace_role
-        .as_deref()
-        .unwrap_or("student")
-        .to_ascii_lowercase();
-
-    if role == "teacher" {
-        let active_classes: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM classes WHERE owner_teacher_id = ? AND status = 'ACTIVE'",
-        )
-        .bind(auth.user_id)
-        .fetch_one(&state.db)
-        .await?;
-        let total_quizzes: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM quizzes WHERE owner_teacher_id = ?")
-                .bind(auth.user_id)
-                .fetch_one(&state.db)
-                .await?;
-        let total_assignments: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM assignments WHERE owner_teacher_id = ?")
-                .bind(auth.user_id)
-                .fetch_one(&state.db)
-                .await?;
-        let pending_join_requests: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM class_join_requests cjr
-             JOIN classes c ON c.id = cjr.class_id
-             WHERE c.owner_teacher_id = ? AND cjr.status = 'PENDING'",
-        )
-        .bind(auth.user_id)
-        .fetch_one(&state.db)
-        .await?;
-
-        return Ok(Json(ApiResponse::ok(json!({
-            "role": "teacher",
-            "standalone": true,
-            "stats": {
-                "active_classes": active_classes,
-                "total_quizzes": total_quizzes,
-                "total_assignments": total_assignments,
-                "pending_join_requests": pending_join_requests
-            }
-        }))));
-    }
-
-    let enrolled_classes: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM class_members cm JOIN classes c ON c.id = cm.class_id
-         WHERE cm.user_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE' AND c.status = 'ACTIVE'",
-    )
-    .bind(auth.user_id)
-    .fetch_one(&state.db)
-    .await?;
-    let completed_quizzes: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM quiz_attempts WHERE student_id = ? AND status IN ('SUBMITTED', 'GRADED', 'EXPIRED_SUBMITTED')",
-    )
-    .bind(auth.user_id)
-    .fetch_one(&state.db)
-    .await?;
-    let submitted_assignments: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM submissions WHERE student_id = ? AND deleted_at IS NULL",
-    )
-    .bind(auth.user_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    Ok(Json(ApiResponse::ok(json!({
-        "role": "student",
-        "standalone": true,
-        "stats": {
-            "enrolled_classes": enrolled_classes,
-            "completed_quizzes": completed_quizzes,
-            "submitted_assignments": submitted_assignments
-        }
-    }))))
-}
-
 pub async fn learning_results_overview(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -1295,8 +1320,126 @@ pub async fn learning_results_by_class(
     .fetch_all(&state.db)
     .await?;
 
+    let all_attempts = load_student_attempt_results(&state.db, auth.user_id).await?;
+    let quiz_attempts: Vec<_> = all_attempts
+        .into_iter()
+        .filter(|a| a.class_public_id == class_pub)
+        .collect();
+
+    #[derive(Serialize, FromRow)]
+    struct ClassAssignmentResult {
+        publication_public_id: String,
+        title: String,
+        assignment_type: String,
+        max_score: Decimal,
+        due_at: Option<chrono::DateTime<chrono::Utc>>,
+        submission_status: Option<String>,
+        score: Option<Decimal>,
+        feedback: Option<String>,
+        submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+    }
+
+    let assignments = sqlx::query_as::<_, ClassAssignmentResult>(
+        "SELECT ap.public_id AS publication_public_id, a.title, a.type AS assignment_type,
+                a.max_score, ap.due_at,
+                s.status AS submission_status,
+                CASE WHEN a.type = 'ESSAY' AND s.result_published_at IS NULL THEN NULL ELSE s.score END AS score,
+                CASE WHEN a.type = 'ESSAY' AND s.result_published_at IS NULL THEN NULL ELSE s.feedback END AS feedback,
+                s.submitted_at
+         FROM assignment_publications ap
+         JOIN assignments a ON a.id = ap.assignment_id
+         LEFT JOIN submissions s ON s.assignment_publication_id = ap.id AND s.student_id = ? AND s.deleted_at IS NULL
+         WHERE ap.class_id = ? AND ap.status IN ('PUBLISHED', 'CLOSED')
+           AND (ap.assignment_scope = 'all' OR EXISTS (
+               SELECT 1 FROM assignment_publication_students aps
+               WHERE aps.assignment_publication_id = ap.id AND aps.student_id = ?
+           ))
+         ORDER BY COALESCE(ap.due_at, ap.created_at) DESC",
+    )
+    .bind(auth.user_id)
+    .bind(class_id)
+    .bind(auth.user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let now = Utc::now();
+    let due_soon_horizon = now + Duration::days(3);
+    let mut earned = Decimal::ZERO;
+    let mut possible = Decimal::ZERO;
+    let mut hw_total: u64 = 0;
+    let mut hw_completed: u64 = 0;
+    let mut pending_overdue_count: u64 = 0;
+    let mut due_soon_count: u64 = 0;
+    let mut score_trend: Vec<Value> = Vec::new();
+
+    for a in &assignments {
+        if a.assignment_type == "HOMEWORK" {
+            hw_total += 1;
+            if a.submission_status.is_some() {
+                hw_completed += 1;
+            } else if let Some(due) = a.due_at {
+                if due < now {
+                    pending_overdue_count += 1;
+                } else if due <= due_soon_horizon {
+                    due_soon_count += 1;
+                }
+            }
+        }
+        if let Some(sc) = a.score {
+            earned += sc;
+            possible += a.max_score;
+            if a.max_score > Decimal::ZERO {
+                let normalized = (sc * Decimal::TEN / a.max_score).round_dp(2);
+                score_trend.push(json!({
+                    "label": a.title,
+                    "kind": a.assignment_type,
+                    "score_10": normalized,
+                    "date": a.submitted_at.or(a.due_at),
+                }));
+            }
+        }
+    }
+
+    for q in &quiz_attempts {
+        if let Some(sc) = q.final_score {
+            earned += sc;
+            possible += q.total_score;
+            if q.total_score > Decimal::ZERO {
+                let normalized = (sc * Decimal::TEN / q.total_score).round_dp(2);
+                score_trend.push(json!({
+                    "label": q.quiz_title,
+                    "kind": "QUIZ",
+                    "score_10": normalized,
+                    "date": q.submitted_at,
+                }));
+            }
+        }
+    }
+
+    let avg_score_10 = if possible > Decimal::ZERO {
+        Some((earned * Decimal::TEN / possible).round_dp(2))
+    } else {
+        None
+    };
+    let hw_completion_rate = if hw_total > 0 {
+        ((hw_completed as f64 / hw_total as f64) * 100.0).round() as u64
+    } else {
+        0
+    };
+
     Ok(Json(ApiResponse::ok(json!({
         "class_public_id": class_pub,
-        "comments": comments
+        "comments": comments,
+        "quiz_attempts": quiz_attempts,
+        "assignments": assignments,
+        "score_trend": score_trend,
+        "stats": {
+            "avg_score_10": avg_score_10,
+            "hw_completed": hw_completed,
+            "hw_total": hw_total,
+            "hw_completion_rate": hw_completion_rate,
+            "pending_overdue_count": pending_overdue_count,
+            "due_soon_count": due_soon_count,
+        }
     }))))
 }

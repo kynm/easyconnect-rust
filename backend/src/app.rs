@@ -112,6 +112,11 @@ pub fn build_router(state: AppState) -> Router {
     }
 
     router
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            home_markdown_negotiation,
+        ))
+        .layer(middleware::from_fn(auth::session_sliding_middleware))
         .layer(middleware::from_fn(auth_rate_limit))
         .layer(middleware::from_fn_with_state(state.clone(), gateway_auth))
         .layer(middleware::from_fn_with_state(
@@ -131,6 +136,28 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .with_state(state)
+}
+
+async fn home_markdown_negotiation(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.method() == Method::GET && request.uri().path() == "/" {
+        let accept = request
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok());
+        if public_pages::prefers_markdown_accept(accept) {
+            return public_pages::home_markdown_response(&state.config.app_url);
+        }
+        let mut response = next.run(request).await;
+        response
+            .headers_mut()
+            .append(header::VARY, header::HeaderValue::from_static("Accept"));
+        return response;
+    }
+    next.run(request).await
 }
 
 async fn request_limits(request: Request, next: Next) -> Response {

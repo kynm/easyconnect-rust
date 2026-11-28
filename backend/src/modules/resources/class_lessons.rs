@@ -12,6 +12,7 @@ use axum::{Json, Router};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, MySql, MySqlConnection, QueryBuilder};
 
 pub(super) fn router() -> Router<AppState> {
@@ -19,11 +20,15 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/classes/{class}/lessons", post(create))
         .route(
             "/api/v1/classes/{class}/lessons/{lesson}",
-            get(show).patch(update),
+            get(show).patch(update).delete(delete_lesson),
         )
         .route(
             "/api/v1/classes/{class}/lessons/{lesson}/attachments/{index}",
             get(attachment),
+        )
+        .route(
+            "/api/v1/classes/{class}/lessons/{lesson}/attachments/files/{file}",
+            get(teacher_attachment),
         )
 }
 
@@ -85,6 +90,12 @@ struct WriteLesson {
     content: String,
     video_url: Option<String>,
     status: LessonStatus,
+    #[serde(default)]
+    add_file_public_ids: Vec<String>,
+    #[serde(default)]
+    remove_file_public_ids: Vec<String>,
+    #[serde(default)]
+    remove_legacy_keys: Vec<String>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -135,6 +146,25 @@ fn public_video(url: &str) -> Option<reqwest::Url> {
 }
 
 impl WriteLesson {
+    fn remove_legacy_attachments(&self, blocks: &mut Vec<Value>, owner: &str) -> AppResult<()> {
+        if self.remove_legacy_keys.len() > 50
+            || self
+                .remove_legacy_keys
+                .iter()
+                .any(|key| key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Err(AppError::Validation("Tệp bài giảng không hợp lệ.".into()));
+        }
+        if !self.remove_legacy_keys.is_empty() {
+            blocks.retain(|block| {
+                attached_file(block).is_some()
+                    || !legacy_attachment_key(block, owner)
+                        .is_some_and(|key| self.remove_legacy_keys.contains(&key))
+            });
+        }
+        Ok(())
+    }
+
     fn blocks(&self, previous: Vec<Value>) -> AppResult<Vec<Value>> {
         let title = self.title.trim();
         let content = self.content.trim();
@@ -161,6 +191,45 @@ impl WriteLesson {
         }));
         Ok(blocks)
     }
+
+    async fn apply_file_changes(
+        &self,
+        conn: &mut MySqlConnection,
+        auth: &AuthContext,
+        blocks: &mut Vec<Value>,
+    ) -> AppResult<()> {
+        let invalid =
+            || AppError::Validation("Tệp bài giảng phải thuộc kho học liệu của bạn.".into());
+        if self.add_file_public_ids.len() > 50
+            || self.remove_file_public_ids.len() > 50
+            || self
+                .add_file_public_ids
+                .iter()
+                .chain(&self.remove_file_public_ids)
+                .any(|id| !is_valid_public_id(id))
+        {
+            return Err(invalid());
+        }
+        blocks.retain(|block| {
+            !attached_file(block)
+                .is_some_and(|id| self.remove_file_public_ids.iter().any(|value| value == id))
+        });
+        for id in &self.add_file_public_ids {
+            if blocks
+                .iter()
+                .any(|block| attached_file(block) == Some(id.as_str()))
+            {
+                continue;
+            }
+            let (name, mime, size): (String, String, u64) = sqlx::query_as(
+                "SELECT original_name, mime_type, file_size FROM teacher_files
+                 WHERE public_id = ? AND teacher_id = ? AND (workspace_id IS NULL OR workspace_id = ?)
+                  AND deleted_at IS NULL AND UPPER(status) = 'READY' FOR SHARE",
+            ).bind(id).bind(auth.user_id).bind(auth.active_workspace_id).fetch_optional(&mut *conn).await?.ok_or_else(invalid)?;
+            blocks.push(json!({"type":"attachment", "teacher_file_public_id":id, "name":name, "mime":mime, "size":size}));
+        }
+        Ok(())
+    }
 }
 
 pub(super) async fn ensure_publication(
@@ -182,9 +251,17 @@ async fn create(
     Json(payload): Json<WriteLesson>,
 ) -> AppResult<Json<ApiResponse<String>>> {
     auth.require_role("teacher")?;
-    let blocks = payload.blocks(vec![])?;
+    let mut blocks = payload.blocks(vec![])?;
+    if !payload.remove_legacy_keys.is_empty() {
+        return Err(AppError::Validation(
+            "Bài giảng mới chưa có tệp để gỡ.".into(),
+        ));
+    }
     let mut tx = state.db.begin().await?;
     let scope = material_scope(&mut tx, &auth, &class, true).await?;
+    payload
+        .apply_file_changes(&mut tx, &auth, &mut blocks)
+        .await?;
     let public_id = new_public_id();
     let lesson = sqlx::query(
         "INSERT INTO lessons (public_id, owner_teacher_id, workspace_id, type, title, description,
@@ -216,6 +293,8 @@ struct LessonRow {
     id: u64,
     owner_teacher_id: u64,
     owner_public_id: String,
+    owner_name: Option<String>,
+    published_at: chrono::DateTime<chrono::Utc>,
     public_id: String,
     title: String,
     description: Option<String>,
@@ -238,8 +317,8 @@ async fn lesson_in_class(
         return Err(not_found());
     }
     let mut query = QueryBuilder::<MySql>::new(
-        "SELECT l.id, l.owner_teacher_id, owner.public_id AS owner_public_id,
-                l.public_id, l.title, l.description, l.topic, l.teaching_date, l.status, l.blocks,
+        "SELECT l.id, l.owner_teacher_id, owner.public_id AS owner_public_id, owner.name AS owner_name,
+                p.published_at, l.public_id, l.title, l.description, l.topic, l.teaching_date, l.status, l.blocks,
                 (l.owner_teacher_id = ",
     );
     query
@@ -279,7 +358,19 @@ fn parse_blocks(raw: Option<&str>) -> Result<Vec<Value>, serde_json::Error> {
 struct Attachment {
     index: usize,
     name: String,
+    size: Option<u64>,
     preview: bool,
+    file_public_id: Option<String>,
+    legacy_key: Option<String>,
+}
+
+fn attached_file(block: &Value) -> Option<&str> {
+    if block["type"].as_str() != Some("attachment") {
+        return None;
+    }
+    block["teacher_file_public_id"]
+        .as_str()
+        .filter(|id| is_valid_public_id(id))
 }
 
 fn attachment_path<'a>(block: &'a Value, owner: &str) -> Option<&'a str> {
@@ -291,9 +382,45 @@ fn attachment_path<'a>(block: &'a Value, owner: &str) -> Option<&'a str> {
     .then_some(path)
 }
 
+fn legacy_attachment_key(block: &Value, owner: &str) -> Option<String> {
+    attachment_path(block, owner).map(|path| hex::encode(Sha256::digest(path.as_bytes())))
+}
+
 #[derive(Deserialize)]
 struct FileMode {
     download: Option<bool>,
+}
+
+async fn teacher_attachment(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, lesson, file)): Path<(String, String, String)>,
+    Query(mode): Query<FileMode>,
+    headers: HeaderMap,
+) -> AppResult<impl IntoResponse> {
+    let missing = || AppError::NotFound("Không tìm thấy tệp của bài giảng.".into());
+    if !is_valid_public_id(&file) {
+        return Err(missing());
+    }
+    let mut conn = state.db.acquire().await?;
+    let scope = material_scope(&mut conn, &auth, &class, false).await?;
+    let row = lesson_in_class(&mut conn, &scope, &auth, &lesson, false).await?;
+    let blocks = parse_blocks(row.blocks.as_deref()).map_err(|_| missing())?;
+    if !blocks
+        .iter()
+        .any(|block| attached_file(block) == Some(file.as_str()))
+    {
+        return Err(missing());
+    }
+    super::storage::linked_teacher_file(
+        &state,
+        conn,
+        row.owner_teacher_id,
+        &file,
+        &headers,
+        !mode.download.unwrap_or(false),
+    )
+    .await
 }
 
 async fn attachment(
@@ -329,6 +456,8 @@ struct Detail {
     description: Option<String>,
     topic: Option<String>,
     teaching_date: Option<NaiveDate>,
+    teacher_name: Option<String>,
+    published_at: chrono::DateTime<chrono::Utc>,
     status: String,
     can_edit: bool,
     content: String,
@@ -365,11 +494,19 @@ async fn show(
     let attachments = blocks
         .iter()
         .enumerate()
-        .filter(|(_, block)| attachment_path(block, &row.owner_public_id).is_some())
+        .filter(|(_, block)| {
+            attached_file(block).is_some() || attachment_path(block, &row.owner_public_id).is_some()
+        })
         .map(|(index, block)| Attachment {
             index,
             name: block["name"].as_str().unwrap_or("Bài giảng").to_owned(),
+            size: block["size"].as_u64(),
             preview: block["mime"].as_str().is_some_and(previewable),
+            file_public_id: attached_file(block).map(str::to_owned),
+            legacy_key: row
+                .can_edit
+                .then(|| legacy_attachment_key(block, &row.owner_public_id))
+                .flatten(),
         })
         .collect();
     Ok((
@@ -380,6 +517,8 @@ async fn show(
             description: row.description,
             topic: row.topic,
             teaching_date: row.teaching_date,
+            teacher_name: row.owner_name,
+            published_at: row.published_at,
             status: row.status,
             can_edit: row.can_edit,
             content: fragments.join("\n\n"),
@@ -387,6 +526,32 @@ async fn show(
             attachments,
         })),
     ))
+}
+
+async fn delete_lesson(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, lesson)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<()>>> {
+    auth.require_role("teacher")?;
+    let mut tx = state.db.begin().await?;
+    let scope = material_scope(&mut tx, &auth, &class, true).await?;
+    let existing = lesson_in_class(&mut tx, &scope, &auth, &lesson, true).await?;
+    if !existing.can_edit {
+        return Err(AppError::Forbidden(
+            "Chỉ người sở hữu được xóa bài giảng.".into(),
+        ));
+    }
+    sqlx::query("DELETE FROM class_lesson_publications WHERE lesson_id = ?")
+        .bind(existing.id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE lessons SET deleted_at = NOW(), updated_at = NOW() WHERE id = ?")
+        .bind(existing.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(ApiResponse::ok(())))
 }
 
 async fn update(
@@ -404,10 +569,14 @@ async fn update(
             "Chỉ người sở hữu được sửa bài giảng.".into(),
         ));
     }
-    let previous = parse_blocks(existing.blocks.as_deref()).map_err(|_| {
+    let mut previous = parse_blocks(existing.blocks.as_deref()).map_err(|_| {
         AppError::Conflict("Nội dung lưu trước đây của bài giảng không đọc được.".into())
     })?;
-    let blocks = payload.blocks(previous)?;
+    payload.remove_legacy_attachments(&mut previous, &existing.owner_public_id)?;
+    let mut blocks = payload.blocks(previous)?;
+    payload
+        .apply_file_changes(&mut tx, &auth, &mut blocks)
+        .await?;
     sqlx::query(
         "UPDATE lessons SET title = ?, description = ?, topic = ?, teaching_date = ?, blocks = ?, status = ?,
                             updated_at = NOW() WHERE id = ?",

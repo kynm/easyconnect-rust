@@ -62,12 +62,23 @@ Dấu vết kiểm thử nằm ở `target/migration-qa/playwright-classroom` v�
 
 ## Hạng mục còn mở
 
-- Đối chiếu đầy đủ cấu hình giao đề theo từng học sinh, nhập ngân hàng câu hỏi và thống kê.
-- Đối chiếu ảnh lớp, đồng giáo viên và đổi vai trò trên lớp đại diện.
-- Hoàn thiện thay tệp đề bài, quản lý tệp bài giảng và tài liệu, đánh giá lộ trình theo ma trận và các thao tác lộ trình hàng loạt.
-- Hoàn thiện thông báo nhận xét mới và sử dụng lại nhận xét kỳ trước. Đối chiếu các tương tác bổ sung trong bảng tin với phiên có dữ liệu.
+- Đối chiếu nhập ngân hàng câu hỏi, bộ thống kê và các màn hình quản trị đề ngoài trang lớp.
+- Đối chiếu nghiệp vụ kho học liệu ngoài trang lớp. Tệp mới của bài giảng, đề bài tập và ảnh bìa dùng kho cục bộ. Luồng ghi các loại tệp này trực tiếp lên Drive còn mở.
+- Kiểm chứng các bài có tệp hoặc bị ẩn trên lớp đại diện khi mở lại kiểm thử Drive. Kiểm kê mã nguồn Laravel cho thấy bảng tin có các route xem, đăng, sửa, ghim, ẩn và xóa bài. Các route nhận xét hiện hữu thuộc nhận xét học sinh theo kỳ.
 - Hoàn tất kiểm kê màn hình con, phiên học sinh trên hệ thống đã triển khai và so sánh ảnh nguồn/đích ở đủ năm viewport.
 - Kiểm chứng Drive hệ thống và Drive cá nhân bằng dữ liệu staging sau khi mở lại phạm vi kiểm thử chức năng Drive.
+
+## Đợt bổ sung sau nghiệm thu staging đầu tiên
+
+| Hạng mục | API và hành vi |
+|---|---|
+| Bù giờ | `GET/POST /quiz-assignments/{assignment}/overrides` kiểm tra quyền sở hữu đề, quyền quản lý lớp và học sinh đang hoạt động trong lớp. Lượt đã bắt đầu giữ hạn máy chủ đã ghi. |
+| Lộ trình | `GET /classes/{class}/roadmap/{phase}/matrix` hiển thị ma trận. `POST /classes/{class}/roadmap/sub-items/{item}/evaluate-batch` công bố trong một giao dịch và giữ điểm hoặc nhận xét đã có khi chưa chọn ghi đè. |
+| Bài giảng | `POST/PATCH` bài giảng nhận ULID tệp đã tải vào kho giáo viên. Giáo viên sở hữu bài có thể gỡ liên kết của tệp mới và tệp lịch sử. `GET /classes/{class}/lessons/{lesson}/attachments/files/{file}` kiểm tra liên kết và quyền đọc. |
+| Tệp đề bài tập | `POST /assignments` nhận ULID tệp đề. `PATCH /classes/{class}/assignments/{publication}` thêm, thay hoặc gỡ tệp đề trong cùng giao dịch cập nhật bài tập. `GET /assignment-publications/{publication}/files/{index}` kiểm tra quyền trên lượt giao trước khi đọc tệp mới hoặc tra bản ghi lịch sử. |
+| Nhận xét | Lưu riêng tạo thông báo cho học sinh hiện thuộc lớp, dẫn đến tab Nhận xét và không chép nội dung nhận xét vào thông báo. Màn hình theo đợt có thao tác dùng lại nội dung từ lịch sử. |
+| Nhân sự | `POST /classes/{class}/teaching-staff`, `PATCH/DELETE /classes/{class}/teaching-staff/{teacher}` và `POST /classes/{class}/teaching-staff/{teacher}/primary`. Chỉ người phụ trách chính được thêm, đổi, gỡ và chuyển phụ trách. Người nhận đã có hồ sơ giáo viên hoạt động. Hệ thống kiểm tra hạn mức lớp khi chuyển phụ trách. |
+| Ảnh bìa | `GET/POST/DELETE /classes/{class}/cover` phục vụ ảnh theo quyền lớp. Giáo viên xem trước, chỉnh vị trí và thu phóng. Máy chủ giới hạn 5 MiB và mã hóa lại thành JPEG 1200 × 320. |
 
 ## Mốc Git
 

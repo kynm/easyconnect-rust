@@ -13,8 +13,11 @@ use sqlx::{FromRow, MySqlConnection};
 use utoipa::ToSchema;
 use validator::Validate;
 
+mod cover;
+mod dashboard;
 pub mod extra;
 mod schedules;
+mod staff;
 
 async fn active_class_limit(db: &mut MySqlConnection, teacher_id: u64) -> AppResult<Option<i64>> {
     let limit: Option<Option<u32>> = sqlx::query_scalar(
@@ -47,6 +50,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/classes/{public_id}/members", get(list_members))
         .merge(extra::extra_router())
         .merge(schedules::router())
+        .merge(staff::router())
+        .merge(cover::router())
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -61,6 +66,10 @@ pub struct ClassDto {
     pub join_policy: String,
     pub status: String,
     pub member_role: String,
+    pub has_cover: bool,
+    pub public_roadmap: bool,
+    pub allow_student_posts: bool,
+    pub owner_teacher_name: Option<String>,
 }
 
 #[utoipa::path(get, path = "/api/v1/classes", responses((status = 200, body = ApiResponse<Vec<ClassDto>>)))]
@@ -78,9 +87,13 @@ pub async fn list_classes(
         // Teacher space: strictly scoped to active teaching workspace
         sqlx::query_as::<_, ClassDto>(
             "SELECT c.public_id, c.name, c.subject, c.grade, c.school_year, c.description,
-                    c.class_code, c.join_policy, c.status,
+                    c.class_code, c.join_policy, c.status, (c.cover_image IS NOT NULL AND c.cover_image <> '') AS has_cover,
+                    (c.public_roadmap <> 0) AS public_roadmap,
+                    (c.allow_student_posts <> 0) AS allow_student_posts,
+                    owner.name AS owner_teacher_name,
                     COALESCE(cm.role, IF(c.owner_teacher_id = ?, 'OWNER', 'TEACHER')) AS member_role
              FROM classes c
+             LEFT JOIN users owner ON owner.id = c.owner_teacher_id
              LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE'
              WHERE (c.owner_teacher_id = ? OR (cm.id IS NOT NULL AND cm.role IN ('OWNER','TEACHER','ASSISTANT')))
                AND (? IS NULL OR c.workspace_id = ? OR c.workspace_id IS NULL)
@@ -97,8 +110,13 @@ pub async fn list_classes(
         // Student space (EC-WORKSPACE-002): aggregates all ACTIVE enrolled classes across workspaces
         sqlx::query_as::<_, ClassDto>(
             "SELECT c.public_id, c.name, c.subject, c.grade, c.school_year, c.description,
-                    c.class_code, c.join_policy, c.status, cm.role AS member_role
+                    c.class_code, c.join_policy, c.status, cm.role AS member_role,
+                    (c.cover_image IS NOT NULL AND c.cover_image <> '') AS has_cover,
+                    (c.public_roadmap <> 0) AS public_roadmap,
+                    (c.allow_student_posts <> 0) AS allow_student_posts,
+                    owner.name AS owner_teacher_name
              FROM classes c
+             LEFT JOIN users owner ON owner.id = c.owner_teacher_id
              JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE'
              WHERE cm.role = 'STUDENT' AND c.status = 'ACTIVE'
              ORDER BY cm.joined_at DESC, c.created_at DESC",
@@ -251,6 +269,10 @@ pub async fn create_class(
         join_policy,
         status: "ACTIVE".to_string(),
         member_role: "OWNER".to_string(),
+        has_cover: false,
+        public_roadmap: false,
+        allow_student_posts: true,
+        owner_teacher_name: Some(auth.name),
     })))
 }
 
@@ -267,18 +289,25 @@ pub async fn show_class(
     // ClassPolicy::view — owner or ACTIVE member only (zero IDOR)
     let class = sqlx::query_as::<_, ClassDto>(
         "SELECT c.public_id, c.name, c.subject, c.grade, c.school_year, c.description,
-                c.class_code, c.join_policy, c.status,
+                c.class_code, c.join_policy, c.status, (c.cover_image IS NOT NULL AND c.cover_image <> '') AS has_cover,
+                (c.public_roadmap <> 0) AS public_roadmap,
+                (c.allow_student_posts <> 0) AS allow_student_posts,
+                owner.name AS owner_teacher_name,
                 COALESCE(cm.role, IF(c.owner_teacher_id = ?, 'OWNER', '')) AS member_role
          FROM classes c
+         LEFT JOIN users owner ON owner.id = c.owner_teacher_id
          LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE'
          WHERE c.public_id = ?
            AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
+           AND (NOT ? OR c.workspace_id IS NULL OR c.workspace_id = ?)
          LIMIT 1",
     )
     .bind(auth.user_id)
     .bind(auth.user_id)
     .bind(&public_id)
     .bind(auth.user_id)
+    .bind(auth.require_role("teacher").is_ok())
+    .bind(auth.active_workspace_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy lớp học hoặc bạn không có quyền truy cập.".to_string()))?;
@@ -393,8 +422,11 @@ pub async fn join_class(
 pub struct ClassMemberDto {
     pub user_public_id: String,
     pub name: String,
+    pub email: Option<String>,
+    pub avatar_url: Option<String>,
     pub role: String,
     pub status: String,
+    pub joined_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[utoipa::path(get, path = "/api/v1/classes/{public_id}/members", responses((status = 200, body = ApiResponse<Vec<ClassMemberDto>>)))]
@@ -406,7 +438,7 @@ pub async fn list_members(
     let class_id = extra::staff_class_in_workspace(&state, &auth, &public_id).await?;
 
     let members = sqlx::query_as::<_, ClassMemberDto>(
-        "SELECT u.public_id AS user_public_id, u.name, cm.role, cm.status
+        "SELECT u.public_id AS user_public_id, u.name, u.email, u.avatar_url, cm.role, cm.status, cm.joined_at
          FROM class_members cm
          JOIN users u ON u.id = cm.user_id
          WHERE cm.class_id = ? AND cm.status IN ('ACTIVE', 'PENDING')

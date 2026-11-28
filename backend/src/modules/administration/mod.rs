@@ -180,11 +180,18 @@ pub async fn list_audit_logs(
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct DeploymentHistoryDto {
     pub public_id: String,
+    pub environment: String,
+    pub branch: String,
     pub status: String,
+    pub risk_level: String,
+    pub ai_summary: Option<String>,
+    pub duration: Option<u32>,
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// G1 Decision #4: Read-only deployment history (replaces web PHP/Composer/Artisan shell execution).
+/// G1 Decision #4: Read-only deployment history preserving legacy `ai_summary` without exposing internal IDs.
 #[utoipa::path(get, path = "/api/v1/admin/deployments", responses((status = 200, body = ApiResponse<Vec<DeploymentHistoryDto>>)))]
 pub async fn list_deployments(
     State(state): State<AppState>,
@@ -196,7 +203,8 @@ pub async fn list_deployments(
         ));
     }
     let rows = sqlx::query_as::<_, DeploymentHistoryDto>(
-        "SELECT public_id, status, created_at FROM deployments ORDER BY id DESC LIMIT 50",
+        "SELECT public_id, environment, branch, status, risk_level, ai_summary, duration, started_at, finished_at, created_at
+         FROM deployments ORDER BY id DESC LIMIT 50",
     )
     .fetch_all(&state.db)
     .await?;

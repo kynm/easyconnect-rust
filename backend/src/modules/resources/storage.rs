@@ -8,7 +8,7 @@ use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
     CONTENT_SECURITY_POLICY, CONTENT_TYPE, RANGE, X_CONTENT_TYPE_OPTIONS,
@@ -52,7 +52,10 @@ pub fn storage_router() -> Router<AppState> {
             patch(update_published_resource),
         )
         .route("/api/v1/files", get(list_teacher_files))
-        .route("/api/v1/files/upload", post(upload_teacher_file))
+        .route(
+            "/api/v1/files/upload",
+            post(upload_teacher_file).layer(DefaultBodyLimit::max(52 * 1024 * 1024)),
+        )
         .route("/api/v1/files/{public_id}", delete(delete_teacher_file))
         .route("/api/v1/files/{public_id}/download", get(download_file))
 }
@@ -348,16 +351,34 @@ pub async fn list_class_materials(
         description: Option<String>,
         topic: Option<String>,
         status: String,
+        teaching_date: Option<chrono::NaiveDate>,
+        teacher_name: Option<String>,
+        has_video: bool,
+        attachment_count: i64,
+        can_edit: bool,
         published_at: chrono::DateTime<chrono::Utc>,
     }
 
     let lessons = sqlx::query_as::<_, PubLessonRow>(
-        "SELECT l.public_id, l.title, l.type, l.description, l.topic, l.status, clp.published_at
+        "SELECT l.public_id, l.title, l.type, l.description, l.topic, l.status,
+                l.teaching_date, owner.name AS teacher_name,
+                (COALESCE(l.blocks, '') LIKE '%\"video_url\"%') AS has_video,
+                CASE
+                    WHEN l.blocks IS NULL OR l.blocks = '' THEN 0
+                    ELSE CAST(ROUND((CHAR_LENGTH(l.blocks) - CHAR_LENGTH(REPLACE(l.blocks, '\"type\":\"attachment\"', ''))) / CHAR_LENGTH('\"type\":\"attachment\"')) AS SIGNED)
+                       + CAST(ROUND((CHAR_LENGTH(l.blocks) - CHAR_LENGTH(REPLACE(l.blocks, '\"type\": \"attachment\"', ''))) / CHAR_LENGTH('\"type\": \"attachment\"')) AS SIGNED)
+                END AS attachment_count,
+                (? AND l.owner_teacher_id = ? AND (l.workspace_id IS NULL OR l.workspace_id <=> ?)) AS can_edit,
+                clp.published_at
          FROM class_lesson_publications clp
          JOIN lessons l ON l.id = clp.lesson_id AND l.deleted_at IS NULL
+         LEFT JOIN users owner ON owner.id = l.owner_teacher_id
          WHERE clp.class_id = ? AND (? OR l.status = 'PUBLISHED')
-         ORDER BY clp.is_pinned DESC, clp.published_at DESC",
+         ORDER BY clp.is_pinned DESC, COALESCE(l.teaching_date, DATE(clp.published_at), DATE(l.created_at)) DESC, clp.published_at DESC",
     )
+    .bind(scope.staff)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .bind(scope.id)
     .bind(scope.staff)
     .fetch_all(&mut *conn)
@@ -484,7 +505,7 @@ struct ResourceFileMode {
 }
 
 #[derive(FromRow)]
-struct ResourceFile {
+pub(super) struct ResourceFile {
     owner_id: u64,
     file_name: String,
     mime: String,
@@ -494,6 +515,85 @@ struct ResourceFile {
     storage_target: Option<String>,
     drive_owner_id: Option<u64>,
     drive_account_id: Option<String>,
+}
+
+impl ResourceFile {
+    pub(super) async fn open(
+        self,
+        state: &AppState,
+        mut conn: sqlx::pool::PoolConnection<sqlx::MySql>,
+        headers: &HeaderMap,
+        inline: bool,
+    ) -> AppResult<Response> {
+        if let (Some(drive_file_id), Some(storage_target)) =
+            (self.drive_file_id, self.storage_target)
+            && matches!(
+                storage_target.as_str(),
+                "system" | "teacher" | "GOOGLE_DRIVE_SYSTEM" | "GOOGLE_DRIVE_TEACHER"
+            )
+            && !drive_file_id.is_empty()
+        {
+            drop(conn);
+            return StoredBinary {
+                drive_file_id,
+                storage_target,
+                owner_id: self.drive_owner_id.unwrap_or(self.owner_id),
+                drive_account_id: self.drive_account_id,
+                name: self.file_name,
+                mime: self.mime,
+                size: self.size,
+            }
+            .open(state, headers, inline)
+            .await;
+        }
+        let key = self
+            .path
+            .as_deref()
+            .filter(|key| valid_storage_key(key))
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy tệp.".into()))?;
+        let binary = managed_binary(
+            &mut conn,
+            key,
+            self.owner_id,
+            &self.file_name,
+            &self.mime,
+            self.size,
+        )
+        .await?;
+        drop(conn);
+        match binary {
+            Some(binary) => binary.open(state, headers, inline).await,
+            None => {
+                local_binary(
+                    state,
+                    headers,
+                    key,
+                    &self.file_name,
+                    &self.mime,
+                    self.size,
+                    inline,
+                )
+                .await
+            }
+        }
+    }
+}
+
+pub(crate) async fn linked_teacher_file(
+    state: &AppState,
+    mut conn: sqlx::pool::PoolConnection<sqlx::MySql>,
+    owner: u64,
+    file: &str,
+    headers: &HeaderMap,
+    inline: bool,
+) -> AppResult<Response> {
+    let binary = sqlx::query_as::<_, ResourceFile>(
+        "SELECT teacher_id AS owner_id, original_name AS file_name, mime_type AS mime, file_size AS size,
+                stored_name AS path, provider_file_id AS drive_file_id, storage_target, drive_owner_id, drive_account_id
+         FROM teacher_files WHERE public_id = ? AND teacher_id = ? AND deleted_at IS NULL AND UPPER(status) = 'READY'",
+    ).bind(file).bind(owner).fetch_optional(&mut *conn).await?
+     .ok_or_else(|| AppError::NotFound("Không tìm thấy tệp.".into()))?;
+    binary.open(state, conn, headers, inline).await
 }
 
 async fn class_resource_file(
@@ -517,57 +617,8 @@ async fn class_resource_file(
          LEFT JOIN teacher_files tf ON tf.id = r.teacher_file_id AND tf.deleted_at IS NULL
          WHERE p.class_id = ? AND r.public_id = ? AND (r.teacher_file_id IS NULL OR tf.id IS NOT NULL)",
     ).bind(scope.id).bind(&resource).fetch_optional(&mut *conn).await?.ok_or_else(missing)?;
-    let inline = mode.preview.unwrap_or(false);
-    if let (Some(drive_file_id), Some(storage_target)) = (file.drive_file_id, file.storage_target)
-        && matches!(
-            storage_target.as_str(),
-            "system" | "teacher" | "GOOGLE_DRIVE_SYSTEM" | "GOOGLE_DRIVE_TEACHER"
-        )
-        && !drive_file_id.is_empty()
-    {
-        drop(conn);
-        return StoredBinary {
-            drive_file_id,
-            storage_target,
-            owner_id: file.drive_owner_id.unwrap_or(file.owner_id),
-            drive_account_id: file.drive_account_id,
-            name: file.file_name,
-            mime: file.mime,
-            size: file.size,
-        }
-        .open(&state, &headers, inline)
-        .await;
-    }
-    let key = file
-        .path
-        .as_deref()
-        .filter(|key| valid_storage_key(key))
-        .ok_or_else(missing)?;
-    let binary = managed_binary(
-        &mut conn,
-        key,
-        file.owner_id,
-        &file.file_name,
-        &file.mime,
-        file.size,
-    )
-    .await?;
-    drop(conn);
-    match binary {
-        Some(binary) => binary.open(&state, &headers, inline).await,
-        None => {
-            local_binary(
-                &state,
-                &headers,
-                key,
-                &file.file_name,
-                &file.mime,
-                file.size,
-                inline,
-            )
-            .await
-        }
-    }
+    file.open(&state, conn, &headers, mode.preview.unwrap_or(false))
+        .await
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -794,7 +845,7 @@ pub async fn download_file(
     .await
 }
 
-pub(super) fn valid_storage_key(key: &str) -> bool {
+pub(crate) fn valid_storage_key(key: &str) -> bool {
     !key.contains(['\\', ':', '\0']) && key.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 

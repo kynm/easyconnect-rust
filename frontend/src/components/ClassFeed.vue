@@ -49,7 +49,47 @@ const editingPost = ref('')
 const editedText = ref('')
 const pendingDelete = ref<FeedPost>()
 const confirmDelete = ref<HTMLDialogElement>()
+const fullPost = ref<FeedPost>()
+const fullPostDialog = ref<HTMLDialogElement>()
+const previewUrls = ref<Map<File, string>>(new Map())
 const dateFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' })
+const audioExtRe = /\.(mp3|wav|ogg|m4a|aac|caf|aif|aiff)$/i
+
+function isAudio(file: FeedAttachment) {
+  return file.mime.startsWith('audio/') || audioExtRe.test(file.name)
+}
+
+function formatSize(bytes: number) {
+  if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MiB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${bytes} B`
+}
+
+function openFullPost(post: FeedPost) {
+  fullPost.value = post
+  fullPostDialog.value?.showModal()
+}
+
+function filePreview(file: File) {
+  if (!file.type.startsWith('image/')) return ''
+  let url = previewUrls.value.get(file)
+  if (!url) {
+    url = URL.createObjectURL(file)
+    previewUrls.value.set(file, url)
+  }
+  return url
+}
+
+function removeSelectedFile(index: number) {
+  const [removed] = files.value.splice(index, 1)
+  if (removed) {
+    const url = previewUrls.value.get(removed)
+    if (url) {
+      URL.revokeObjectURL(url)
+      previewUrls.value.delete(removed)
+    }
+  }
+}
 
 async function load(page = meta.value?.current_page ?? 1) {
   loading.value = true
@@ -161,10 +201,16 @@ function attachmentUrl(post: FeedPost, file: FeedAttachment, action: 'view' | 'd
           <span class="mt-1 block text-xs font-normal text-slate-600">Tối đa 5 tệp · 50 MiB/tệp</span>
         </label>
         <ul v-if="files.length" class="mt-2 space-y-1">
-          <li v-for="(file, index) in files" :key="`${file.name}-${index}`" class="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 text-sm">
-            <span class="min-w-0 break-words">{{ file.name }}</span>
+          <li v-for="(file, index) in files" :key="`${file.name}-${index}`" class="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-sm">
+            <div class="flex min-w-0 items-center gap-2">
+              <img v-if="filePreview(file)" :src="filePreview(file)" :alt="file.name" class="h-10 w-10 shrink-0 rounded object-cover" />
+              <div class="min-w-0">
+                <span class="block break-words font-medium">{{ file.name }}</span>
+                <span class="text-xs text-slate-500">{{ formatSize(file.size) }}</span>
+              </div>
+            </div>
             <button type="button" class="min-h-[44px] shrink-0 px-2 font-semibold text-red-700" :aria-label="`Bỏ ${file.name}`"
-              :disabled="saving" @click="files.splice(index, 1)">Bỏ</button>
+              :disabled="saving" @click="removeSelectedFile(index)">Bỏ</button>
           </li>
         </ul>
         <div class="mt-2 flex justify-end">
@@ -186,14 +232,30 @@ function attachmentUrl(post: FeedPost, file: FeedAttachment, action: 'view' | 'd
       <button type="button" class="ml-2 min-h-[44px] font-semibold underline" @click="load()">Thử lại</button>
     </div>
     <p v-else-if="!posts.length" class="text-sm text-slate-600">Chưa có bài viết.</p>
-    <article v-for="post in posts" :key="post.public_id" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+    <article v-for="post in posts" :key="post.public_id"
+      class="rounded-2xl border p-4 shadow-sm sm:p-5"
+      :class="[
+        post.is_pinned ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200 bg-white',
+        post.is_hidden ? 'opacity-70' : '',
+      ]">
       <div class="flex flex-wrap items-start justify-between gap-x-4 text-sm">
-        <div class="min-w-0">
-          <strong class="break-words text-slate-900">{{ post.author_name }}</strong>
-          <p class="text-xs text-slate-600">
-            {{ post.author_type === 'TEACHER' ? 'Giáo viên' : 'Học sinh' }}
-            <time v-if="post.created_at" :datetime="post.created_at"> · {{ dateFormat.format(new Date(post.created_at)) }}</time>
-          </p>
+        <div class="flex min-w-0 items-center gap-3">
+          <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold"
+            :class="post.author_type === 'TEACHER' ? 'bg-blue-100 text-blue-700' : 'bg-emerald-100 text-emerald-700'">
+            {{ post.author_name.slice(0, 1).toUpperCase() }}
+          </span>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <strong class="break-words text-slate-900">{{ post.author_name }}</strong>
+              <span class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                :class="post.author_type === 'TEACHER' ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700'">
+                {{ post.author_type === 'TEACHER' ? 'Giáo viên' : 'Học sinh' }}
+              </span>
+            </div>
+            <p v-if="post.created_at" class="text-xs text-slate-500">
+              <time :datetime="post.created_at">{{ dateFormat.format(new Date(post.created_at)) }}</time>
+            </p>
+          </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <span v-if="post.is_pinned" class="rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">Đã ghim</span>
@@ -222,18 +284,18 @@ function attachmentUrl(post: FeedPost, file: FeedAttachment, action: 'view' | 'd
           <button type="submit" :disabled="saving || loading || !validContent(editedText)" class="min-h-[44px] rounded-xl bg-blue-700 px-4 text-sm font-semibold text-white disabled:opacity-60">Lưu thay đổi</button>
         </div>
       </form>
-      <details v-else-if="post.content.length > 240" class="mt-2 text-sm text-slate-700">
-        <summary class="min-h-[44px] cursor-pointer break-words">{{ post.content.slice(0, 240) }}… <span class="font-semibold text-blue-700">Xem đầy đủ</span></summary>
-        <p class="whitespace-pre-wrap break-words">{{ post.content }}</p>
-      </details>
+      <div v-else-if="post.content.length > 240" class="mt-2 text-sm text-slate-700">
+        <p class="whitespace-pre-wrap break-words">{{ post.content.slice(0, 240) }}…</p>
+        <button type="button" class="mt-1 min-h-[44px] text-sm font-semibold text-blue-700 hover:underline" @click="openFullPost(post)">Xem đầy đủ</button>
+      </div>
       <p v-else class="mt-2 whitespace-pre-wrap break-words text-sm text-slate-700">{{ post.content }}</p>
       <ul v-if="post.attachments?.length" class="mt-3 grid gap-3 sm:grid-cols-2" aria-label="Tệp đính kèm">
-        <li v-for="file in post.attachments" :key="file.public_id" class="min-w-0 space-y-1 rounded-xl border border-slate-200 p-2.5">
+        <li v-for="file in post.attachments" :key="file.public_id" class="min-w-0 space-y-1 rounded-xl border border-slate-200 bg-white p-2.5">
           <img v-if="rasterTypes.has(file.mime)" :src="attachmentUrl(post, file, 'view')" :alt="file.name" loading="lazy" class="max-h-64 w-full rounded-lg object-contain">
+          <audio v-else-if="isAudio(file)" :src="attachmentUrl(post, file, 'view')" :aria-label="file.name" controls preload="none" class="w-full max-w-full"></audio>
           <video v-else-if="file.mime.startsWith('video/')" :src="attachmentUrl(post, file, 'view')" :aria-label="file.name" controls preload="none" class="w-full rounded-lg"></video>
-          <audio v-else-if="file.mime.startsWith('audio/')" :src="attachmentUrl(post, file, 'view')" :aria-label="file.name" controls preload="none" class="max-w-full"></audio>
           <p class="break-words text-sm font-semibold">{{ file.name }}</p>
-          <p class="text-xs text-slate-600">{{ (file.size / 1024).toFixed(1) }} KiB</p>
+          <p class="text-xs text-slate-600">{{ formatSize(file.size) }}</p>
           <div class="flex flex-wrap gap-3">
             <a v-if="rasterTypes.has(file.mime) || file.mime === 'application/pdf'" :href="attachmentUrl(post, file, 'view')" target="_blank" rel="noopener" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Xem đầy đủ</a>
             <a :href="attachmentUrl(post, file, 'download')" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Tải xuống</a>
@@ -241,6 +303,21 @@ function attachmentUrl(post: FeedPost, file: FeedAttachment, action: 'view' | 'd
         </li>
       </ul>
     </article>
+    <dialog ref="fullPostDialog" aria-labelledby="feed-full-post-title" class="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl backdrop:bg-slate-900/50">
+      <div v-if="fullPost" class="space-y-3">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 id="feed-full-post-title" class="font-bold text-slate-900">{{ fullPost.author_name }}</h2>
+            <p class="text-xs text-slate-500">
+              {{ fullPost.author_type === 'TEACHER' ? 'Giáo viên' : 'Học sinh' }}
+              <span v-if="fullPost.created_at"> · {{ dateFormat.format(new Date(fullPost.created_at)) }}</span>
+            </p>
+          </div>
+          <button type="button" class="min-h-[44px] rounded-lg border px-3 text-sm font-semibold" @click="fullPostDialog?.close()">Đóng</button>
+        </div>
+        <p class="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">{{ fullPost.content }}</p>
+      </div>
+    </dialog>
     <nav v-if="meta && meta.last_page > 1" class="flex flex-wrap items-center justify-center gap-3 text-sm" aria-label="Trang bảng tin">
       <button type="button" class="min-h-[44px] px-3 text-blue-700 disabled:text-slate-500" :disabled="loading || saving || meta.current_page <= 1" @click="load(meta.current_page - 1)">Trang trước</button>
       <span>{{ meta.current_page }} / {{ meta.last_page }}</span>

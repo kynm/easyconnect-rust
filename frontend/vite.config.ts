@@ -8,9 +8,10 @@ export default defineConfig({
   plugins: [
     vue(),
     VitePWA({
-      registerType: 'prompt',
+      registerType: 'autoUpdate',
       manifest: false, // Served dynamically by Rust /manifest.webmanifest (tenant-aware)
       workbox: {
+        cleanupOutdatedCaches: true,
         importScripts: ['/push-sw.js'],
         // Strict security rule: NEVER cache API, auth, private files, or exam endpoints
         navigateFallbackDenylist: [/^\/app(?:\?|$)/, /^\/api\//, /^\/auth\//, /^\/reset-password(?:[/?]|$)/, /^\/j\//, /^\/files\//, /^\/resources\//, /^\/metrics/],

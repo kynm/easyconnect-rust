@@ -581,11 +581,29 @@ pub(crate) async fn managed_binary(
     mime: &str,
     size: u64,
 ) -> AppResult<Option<StoredBinary>> {
+    managed_binary_on_disk(conn, "local", key, owner, name, mime, size).await
+}
+
+pub(crate) async fn managed_binary_on_disk(
+    conn: &mut MySqlConnection,
+    disk: &str,
+    key: &str,
+    owner: u64,
+    name: &str,
+    mime: &str,
+    size: u64,
+) -> AppResult<Option<StoredBinary>> {
     let object = sqlx::query_as::<_, ManagedObject>(
         "SELECT drive_file_id, storage_target, COALESCE(drive_owner_id, ?) AS owner_id,
                 drive_account_id, mime_type AS mime, file_size AS size, status
-         FROM drive_objects WHERE disk = 'local' AND key_hash = ? AND BINARY storage_key = BINARY ?",
-    ).bind(owner).bind(hex::encode(Sha256::digest(key))).bind(key).fetch_optional(conn).await?;
+         FROM drive_objects WHERE disk = ? AND key_hash = ? AND BINARY storage_key = BINARY ?",
+    )
+    .bind(owner)
+    .bind(disk)
+    .bind(hex::encode(Sha256::digest(key)))
+    .bind(key)
+    .fetch_optional(conn)
+    .await?;
     let Some(object) = object else {
         return Ok(None);
     };

@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import type { ClassHomework } from '../components/ClassAssignments.vue'
 import { apiRequest, type ClassItem } from '../services/api'
+import { uploadTeacherFiles, type TeacherUpload } from '../services/teacherUploads'
 
 interface Assignment {
   public_id: string
@@ -44,6 +45,7 @@ const route = useRoute()
 const classId = typeof route.query.class === 'string' ? route.query.class : ''
 const classes = ref<ClassItem[]>([])
 const form = ref({ title: '', topic: '', max_score: '10.00', description: '', submission_type: 'BOTH' })
+const uploads = ref<TeacherUpload[]>([])
 const error = ref<string | null>(null)
 const status = ref('')
 const showCreate = ref(false)
@@ -75,7 +77,7 @@ async function load() {
 onMounted(async () => {
   try {
     const [, owned] = await Promise.all([load(), apiRequest<ClassItem[]>('/api/v1/classes')])
-    classes.value = owned.filter((item) => item.status === 'ACTIVE' && item.member_role === 'OWNER')
+    classes.value = owned.filter((item) => item.status === 'ACTIVE' && ['OWNER', 'TEACHER', 'ASSISTANT'].includes(item.member_role))
     if (route.query.create === '1' && classes.value.some(item => item.public_id === classId)) {
       showCreate.value = true
     }
@@ -127,11 +129,13 @@ async function createAssignment() {
   error.value = null
   saving.value = true
   try {
+    const file_public_ids = await uploadTeacherFiles(uploads.value, 'ASSIGNMENT')
     await apiRequest('/api/v1/assignments', {
       method: 'POST',
-      body: JSON.stringify({ ...form.value, max_score: String(form.value.max_score) })
+      body: JSON.stringify({ ...form.value, max_score: String(form.value.max_score), file_public_ids })
     })
     form.value = { title: '', topic: '', max_score: '10.00', description: '', submission_type: 'BOTH' }
+    uploads.value = []
     showCreate.value = false
     status.value = 'Tạo bài tập mới thành công.'
     await load()
@@ -253,13 +257,29 @@ async function saveGrade() {
   saving.value = true
   error.value = null
   try {
+    const normalizedScore = String(grade.value.score).trim().replace(',', '.')
     await apiRequest(`/api/v1/submissions/${encodeURIComponent(grading.value.public_id)}/grade`, {
-      method: 'POST', body: JSON.stringify({ ...grade.value, score: String(grade.value.score), publish: true })
+      method: 'POST', body: JSON.stringify({ ...grade.value, score: normalizedScore, publish: true })
     })
     status.value = 'Đã lưu điểm bài nộp.'
     await showSubmissions(publicationId)
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Không thể lưu điểm.'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function retractSubmission(submissionId: string, publicationId: string) {
+  if (saving.value || !window.confirm('Gỡ bài nộp này để học sinh có thể nộp lại?')) return
+  saving.value = true
+  error.value = null
+  try {
+    await apiRequest(`/api/v1/submissions/${encodeURIComponent(submissionId)}/retract`, { method: 'POST', body: '{}' })
+    status.value = 'Đã gỡ bài nộp của học sinh.'
+    await showSubmissions(publicationId)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Không thể gỡ bài nộp.'
   } finally {
     saving.value = false
   }
@@ -289,6 +309,9 @@ async function saveGrade() {
           <option value="FILE">Chỉ tệp đính kèm</option>
         </select>
         <textarea v-model="form.description" aria-label="Hướng dẫn làm bài" rows="2" placeholder="Hướng dẫn làm bài..." class="sm:col-span-2 rounded-xl border border-slate-300 p-3 text-sm" />
+        <label class="grid gap-1 text-sm sm:col-span-2">Tệp đề bài
+          <input type="file" multiple :disabled="saving" class="min-h-[44px] rounded-xl border border-slate-300 px-3 py-2" @change="uploads = Array.from(($event.target as HTMLInputElement).files ?? [], file => ({ file }))">
+        </label>
         <div class="sm:col-span-2 flex justify-end">
           <button type="submit" :disabled="saving" class="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white">Tạo bài tập</button>
         </div>
@@ -341,9 +364,12 @@ async function saveGrade() {
                       <a :href="`/api/v1/submission-files/${file.public_id}/download`" class="break-all text-blue-700 underline">{{ file.filename }}</a>
                     </li>
                   </ul>
-                  <button type="button" class="min-h-[44px] text-blue-700" @click="startGrade(submission, a.max_score)">Chấm bài</button>
+                  <div class="flex flex-wrap items-center gap-3">
+                    <button type="button" class="min-h-[44px] font-semibold text-blue-700" @click="startGrade(submission, a.max_score)">Chấm bài</button>
+                    <button v-if="submission.score === null && submission.status !== 'GRADED'" type="button" :disabled="saving" class="min-h-[44px] font-semibold text-red-700" @click="retractSubmission(submission.public_id, publication.public_id)">Gỡ bài nộp</button>
+                  </div>
                   <form v-if="grading?.public_id === submission.public_id" class="space-y-2" @submit.prevent="saveGrade">
-                    <label class="block">Điểm <input v-model="grade.score" required type="number" min="0" :max="a.max_score" step="0.01" class="min-h-[44px] rounded-lg border px-2" /></label>
+                    <label class="block">Điểm <input v-model="grade.score" required type="text" inputmode="decimal" placeholder="VD: 8.5 hoặc 8,5" class="min-h-[44px] rounded-lg border px-2" /></label>
                     <label class="block">Nhận xét <textarea v-model="grade.feedback" maxlength="2000" class="block w-full rounded-lg border p-2" /></label>
                     <button type="submit" :disabled="saving" class="min-h-[44px] rounded-lg bg-blue-600 px-3 font-semibold text-white">Lưu điểm</button>
                   </form>

@@ -22,15 +22,23 @@ async function onSubmit() {
   submitting.value = true
   try {
     const user = await auth.login(identifier.value, password.value, false, remember.value)
+    const redirect = route.query.redirect
+    const safeRedirect = typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//')
+      ? redirect
+      : null
     if (user.is_admin) {
-      await router.push('/admin/dashboard')
+      await router.push(safeRedirect?.startsWith('/admin') ? safeRedirect : '/admin/dashboard')
       return
     }
-    const invitation = route.query.redirect
-    if (user.active_workspace_role === 'student' && typeof invitation === 'string' &&
-        /^\/j\/[A-Za-z0-9_-]+$/.test(invitation)) {
-      await router.push(invitation)
-      return
+    if (safeRedirect) {
+      const role = user.active_workspace_role
+      const allowed =
+        (role === 'teacher' && (safeRedirect.startsWith('/teacher/') || safeRedirect === '/teacher' || safeRedirect.startsWith('/account/'))) ||
+        (role === 'student' && (safeRedirect.startsWith('/student/') || safeRedirect === '/student' || safeRedirect.startsWith('/account/') || /^\/j\/[A-Za-z0-9_-]+$/.test(safeRedirect)))
+      if (allowed) {
+        await router.push(safeRedirect)
+        return
+      }
     }
     const target =
       user.active_workspace_role === 'teacher' ? '/teacher/dashboard' : '/student/dashboard'

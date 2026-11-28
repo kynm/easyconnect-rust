@@ -41,6 +41,10 @@ pub(super) fn router() -> Router<AppState> {
             "/api/v1/classes/{class}/roadmap/sub-items/{item}/students",
             get(list_students),
         )
+        .route(
+            "/api/v1/classes/{class}/roadmap/sub-items/{item}/history/{student}",
+            get(student_history),
+        )
 }
 
 #[derive(Serialize, FromRow)]
@@ -57,6 +61,11 @@ struct Item {
     link_kind: Option<String>,
     link_public_id: Option<String>,
     link_url: Option<String>,
+    assigned_count: i64,
+    achieved_count: i64,
+    good_count: i64,
+    needs_practice_count: i64,
+    not_assessed_count: i64,
 }
 
 async fn list_items(
@@ -87,7 +96,12 @@ async fn list_items(
                 (i.is_active <> 0) AS is_active,
                 e.status AS my_status, e.score AS my_score, e.feedback AS my_feedback,
                 i.link_type AS link_kind, COALESCE(l.public_id, r.public_id, ap.public_id, qa.public_id) AS link_public_id,
-                CASE WHEN i.link_type = 'URL' THEN i.link_url END AS link_url
+                CASE WHEN i.link_type = 'URL' THEN i.link_url END AS link_url,
+                CASE WHEN ? = 'STAFF' THEN (SELECT COUNT(*) FROM roadmap_sub_item_students rs JOIN class_members cm ON cm.class_id = rs.class_id AND cm.user_id = rs.student_id AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE' WHERE rs.sub_item_id = i.id AND rs.is_exempted = 0) ELSE 0 END AS assigned_count,
+                CASE WHEN ? = 'STAFF' THEN (SELECT COUNT(*) FROM roadmap_sub_item_evaluations ev JOIN roadmap_sub_item_students rs ON rs.sub_item_id = ev.sub_item_id AND rs.student_id = ev.student_id AND rs.is_exempted = 0 WHERE ev.sub_item_id = i.id AND ev.status IN ('ACHIEVED', 'GOOD')) ELSE 0 END AS achieved_count,
+                CASE WHEN ? = 'STAFF' THEN (SELECT COUNT(*) FROM roadmap_sub_item_evaluations ev JOIN roadmap_sub_item_students rs ON rs.sub_item_id = ev.sub_item_id AND rs.student_id = ev.student_id AND rs.is_exempted = 0 WHERE ev.sub_item_id = i.id AND ev.status = 'GOOD') ELSE 0 END AS good_count,
+                CASE WHEN ? = 'STAFF' THEN (SELECT COUNT(*) FROM roadmap_sub_item_evaluations ev JOIN roadmap_sub_item_students rs ON rs.sub_item_id = ev.sub_item_id AND rs.student_id = ev.student_id AND rs.is_exempted = 0 WHERE ev.sub_item_id = i.id AND ev.status IN ('NEEDS_PRACTICE', 'NOT_ACHIEVED')) ELSE 0 END AS needs_practice_count,
+                CASE WHEN ? = 'STAFF' THEN (SELECT COUNT(*) FROM roadmap_sub_item_students rs JOIN class_members cm ON cm.class_id = rs.class_id AND cm.user_id = rs.student_id AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE' LEFT JOIN roadmap_sub_item_evaluations ev ON ev.sub_item_id = rs.sub_item_id AND ev.student_id = rs.student_id WHERE rs.sub_item_id = i.id AND rs.is_exempted = 0 AND (ev.id IS NULL OR ev.status = 'NOT_ASSESSED')) ELSE 0 END AS not_assessed_count
          FROM classes c JOIN class_roadmap_sub_items i ON i.class_id = c.id
          JOIN class_roadmaps p ON p.id = i.roadmap_id AND p.class_id = c.id
          LEFT JOIN roadmap_sub_item_students s ON s.class_id = c.id AND s.sub_item_id = i.id AND s.student_id = ?
@@ -102,6 +116,7 @@ async fn list_items(
          WHERE c.public_id = ? AND (? = 'STAFF' OR (i.is_active = 1 AND s.id IS NOT NULL))
          ORDER BY p.sort_order, i.sort_order, i.id",
     )
+    .bind(&role).bind(&role).bind(&role).bind(&role).bind(&role)
     .bind(auth.user_id).bind(&class).bind(&role)
     .fetch_all(&state.db).await?;
     for row in &mut rows {
@@ -317,6 +332,7 @@ async fn create_item(
     ).bind(&public_id).bind(class_id).bind(phase_id).bind(title).bind(description)
         .bind(payload.expected_completion_date).bind(order).bind(link.kind).bind(link.id).bind(&link.url).bind(auth.user_id)
         .execute(&mut *tx).await?.last_insert_id();
+    let assigned_count = roster.len() as i64;
     if !roster.is_empty() {
         let mut query = sqlx::QueryBuilder::new(
             "INSERT INTO roadmap_sub_item_students (class_id, sub_item_id, student_id, assigned_by, assigned_at, is_exempted, created_at, updated_at) ",
@@ -347,6 +363,11 @@ async fn create_item(
         link_kind: link.kind.map(str::to_owned),
         link_public_id: link.public_id,
         link_url: link.url,
+        assigned_count,
+        achieved_count: 0,
+        good_count: 0,
+        needs_practice_count: 0,
+        not_assessed_count: assigned_count,
     })))
 }
 
@@ -675,5 +696,45 @@ async fn list_students(
          LEFT JOIN roadmap_sub_item_evaluations e ON e.class_id = i.class_id AND e.sub_item_id = i.id AND e.student_id = s.student_id
          WHERE i.class_id = ? AND i.public_id = ? ORDER BY u.name, u.public_id",
     ).bind(class_id).bind(&item).fetch_all(&state.db).await?;
+    Ok(Json(ApiResponse::ok(rows)))
+}
+
+#[derive(Serialize, FromRow)]
+struct EvaluationLogDto {
+    status: String,
+    score: Option<Decimal>,
+    feedback: Option<String>,
+    evaluated_by_name: Option<String>,
+    evaluated_at: Option<chrono::DateTime<chrono::Utc>>,
+    change_reason: Option<String>,
+}
+
+async fn student_history(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, item, student)): Path<(String, String, String)>,
+) -> AppResult<Json<ApiResponse<Vec<EvaluationLogDto>>>> {
+    auth.require_role("teacher")?;
+    if !is_valid_public_id(&class) || !is_valid_public_id(&item) || !is_valid_public_id(&student) {
+        return Err(AppError::NotFound(
+            "Không tìm thấy dữ liệu lịch sử đánh giá.".into(),
+        ));
+    }
+    let class_id = require_class_staff(&state, &auth, &class).await?;
+    let rows = sqlx::query_as::<_, EvaluationLogDto>(
+        "SELECT l.status, l.score, l.feedback, ev.name AS evaluated_by_name,
+                l.evaluated_at, l.change_reason
+         FROM roadmap_evaluation_logs l
+         JOIN class_roadmap_sub_items i ON i.id = l.sub_item_id AND i.class_id = ? AND i.public_id = ?
+         JOIN users s ON s.id = l.student_id AND s.public_id = ?
+         LEFT JOIN users ev ON ev.id = l.evaluated_by
+         ORDER BY l.evaluated_at DESC, l.id DESC
+         LIMIT 50",
+    )
+    .bind(class_id)
+    .bind(&item)
+    .bind(&student)
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(ApiResponse::ok(rows)))
 }

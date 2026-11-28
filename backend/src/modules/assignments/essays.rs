@@ -25,11 +25,19 @@ pub(super) fn router() -> Router<AppState> {
             get(list).post(create).layer(limit),
         )
         .route(
+            "/api/v1/essay-assessments/{public_id}",
+            axum::routing::patch(update_draft).delete(delete_essay),
+        )
+        .route(
             "/api/v1/essay-assessments/{public_id}/status",
             post(transition),
         )
         .route(
             "/api/v1/essay-assessments/{public_id}/files/{index}",
+            get(prompt_file),
+        )
+        .route(
+            "/api/v1/assignment-publications/{public_id}/files/{index}",
             get(prompt_file),
         )
         .route(
@@ -53,6 +61,47 @@ pub(super) struct Attachment {
     path: Option<String>,
     size: Option<u64>,
     mime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    teacher_file_public_id: Option<String>,
+}
+
+pub(super) async fn homework_files(
+    conn: &mut MySqlConnection,
+    auth: &AuthContext,
+    ids: Vec<String>,
+) -> AppResult<Vec<Attachment>> {
+    let invalid = || AppError::Validation("Tệp đề bài phải thuộc kho học liệu của bạn.".into());
+    if ids.len() > 50 || ids.iter().any(|id| !is_valid_public_id(id)) {
+        return Err(invalid());
+    }
+    let mut files: Vec<Attachment> = Vec::with_capacity(ids.len());
+    for id in ids {
+        if files
+            .iter()
+            .any(|file| file.teacher_file_public_id.as_ref() == Some(&id))
+        {
+            continue;
+        }
+        let (name, mime, size): (String, String, u64) = sqlx::query_as(
+            "SELECT original_name, mime_type, file_size FROM teacher_files
+             WHERE public_id = ? AND teacher_id = ? AND (workspace_id IS NULL OR workspace_id = ?)
+               AND deleted_at IS NULL AND UPPER(status) = 'READY' FOR SHARE",
+        )
+        .bind(&id)
+        .bind(auth.user_id)
+        .bind(auth.active_workspace_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(invalid)?;
+        files.push(Attachment {
+            name,
+            path: None,
+            size: Some(size),
+            mime: Some(mime),
+            teacher_file_public_id: Some(id),
+        });
+    }
+    Ok(files)
 }
 
 fn default_attachment_name() -> String {
@@ -186,6 +235,7 @@ async fn store_attachments(
             path: Some(key),
             size: Some(file.data.len() as u64),
             mime: Some(file.mime.into()),
+            teacher_file_public_id: None,
         });
     }
     Ok(attachments)
@@ -295,11 +345,19 @@ struct EssayListRow {
     public_id: String,
     class_name: String,
     title: String,
+    description: Option<String>,
+    instructions: Option<String>,
     status: String,
     max_score: Decimal,
     open_at: Option<DateTime<Utc>>,
     due_at: Option<DateTime<Utc>>,
+    allow_late: bool,
+    allow_resubmit: bool,
     can_manage: bool,
+    submitted_count: i64,
+    graded_count: i64,
+    my_submission_status: Option<String>,
+    my_score: Option<Decimal>,
     #[serde(skip)]
     attachments: Option<DbJson<Vec<Attachment>>>,
 }
@@ -309,24 +367,55 @@ async fn list(
     auth: AuthContext,
     Query(filter): Query<AssignmentFilter>,
 ) -> AppResult<impl IntoResponse> {
-    auth.require_role("teacher")?;
     let class = filter.class_public_id.as_deref();
     if class.is_some_and(|id| !is_valid_public_id(id)) {
         return Err(AppError::NotFound("Không tìm thấy lớp học.".into()));
     }
-    let rows = sqlx::query_as::<_, EssayListRow>(
-        "SELECT ap.public_id, c.name AS class_name, a.title, ap.status, a.max_score,
-                ap.open_at, ap.due_at, a.owner_teacher_id = ? AS can_manage, a.attachments
-         FROM assignment_publications ap JOIN assignments a ON a.id = ap.assignment_id
-         JOIN classes c ON c.id = ap.class_id WHERE a.type = 'ESSAY'
-           AND (? IS NULL OR c.public_id = ?)
-           AND (c.workspace_id IS NULL OR c.workspace_id = ?)
-           AND (c.owner_teacher_id = ? OR EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id
-                AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')))
-         ORDER BY ap.created_at DESC, ap.public_id DESC",
-    )
-    .bind(auth.user_id).bind(class).bind(class).bind(auth.active_workspace_id).bind(auth.user_id).bind(auth.user_id)
-    .fetch_all(&state.db).await?;
+    let is_teacher = auth.require_role("teacher").is_ok();
+    let rows = if is_teacher {
+        sqlx::query_as::<_, EssayListRow>(
+            "SELECT ap.public_id, c.name AS class_name, a.title, a.description, a.instructions,
+                    ap.status, a.max_score, ap.open_at, ap.due_at,
+                    (ap.allow_late <> 0) AS allow_late, (ap.allow_resubmit <> 0) AS allow_resubmit,
+                    a.owner_teacher_id = ? AS can_manage,
+                    (SELECT COUNT(*) FROM submissions s WHERE s.assignment_publication_id = ap.id AND s.deleted_at IS NULL) AS submitted_count,
+                    (SELECT COUNT(*) FROM submissions s WHERE s.assignment_publication_id = ap.id AND s.deleted_at IS NULL AND s.result_published_at IS NOT NULL) AS graded_count,
+                    NULL AS my_submission_status,
+                    NULL AS my_score,
+                    a.attachments
+             FROM assignment_publications ap JOIN assignments a ON a.id = ap.assignment_id
+             JOIN classes c ON c.id = ap.class_id WHERE a.type = 'ESSAY'
+               AND (? IS NULL OR c.public_id = ?)
+               AND (c.workspace_id IS NULL OR c.workspace_id = ?)
+               AND (c.owner_teacher_id = ? OR EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id
+                    AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')))
+             ORDER BY ap.created_at DESC, ap.public_id DESC",
+        )
+        .bind(auth.user_id).bind(class).bind(class).bind(auth.active_workspace_id).bind(auth.user_id).bind(auth.user_id)
+        .fetch_all(&state.db).await?
+    } else {
+        auth.require_role("student")?;
+        sqlx::query_as::<_, EssayListRow>(
+            "SELECT ap.public_id, c.name AS class_name, a.title, a.description, a.instructions,
+                    ap.status, a.max_score, ap.open_at, ap.due_at,
+                    (ap.allow_late <> 0) AS allow_late, (ap.allow_resubmit <> 0) AS allow_resubmit,
+                    FALSE AS can_manage,
+                    0 AS submitted_count,
+                    0 AS graded_count,
+                    s.status AS my_submission_status,
+                    CASE WHEN s.result_published_at IS NOT NULL THEN s.score ELSE NULL END AS my_score,
+                    a.attachments
+             FROM assignment_publications ap JOIN assignments a ON a.id = ap.assignment_id
+             JOIN classes c ON c.id = ap.class_id
+             JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE'
+             LEFT JOIN submissions s ON s.assignment_publication_id = ap.id AND s.student_id = ? AND s.deleted_at IS NULL
+             WHERE a.type = 'ESSAY' AND ap.status IN ('PUBLISHED', 'CLOSED') AND c.status = 'ACTIVE'
+               AND (? IS NULL OR c.public_id = ?)
+             ORDER BY ap.created_at DESC, ap.public_id DESC",
+        )
+        .bind(auth.user_id).bind(auth.user_id).bind(class).bind(class)
+        .fetch_all(&state.db).await?
+    };
     let data: Vec<Value> = rows
         .into_iter()
         .map(|mut row| {
@@ -338,6 +427,120 @@ async fn list(
         [(CACHE_CONTROL, "private, no-store")],
         Json(ApiResponse::ok(data)),
     ))
+}
+
+#[derive(Deserialize, Validate)]
+struct UpdateDraftRequest {
+    #[validate(length(min = 3, max = 200))]
+    title: String,
+    #[validate(length(max = 20000))]
+    description: Option<String>,
+    #[validate(length(max = 20000))]
+    instructions: Option<String>,
+    max_score: Decimal,
+    open_at: DateTime<Utc>,
+    due_at: DateTime<Utc>,
+    allow_late: bool,
+    allow_resubmit: bool,
+}
+
+async fn update_draft(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+    Json(payload): Json<UpdateDraftRequest>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    payload
+        .validate()
+        .map_err(|_| AppError::Validation("Thông tin bài tự luận không hợp lệ.".into()))?;
+    if payload.max_score <= Decimal::ZERO
+        || payload.max_score > Decimal::from(1000)
+        || payload.due_at <= payload.open_at
+    {
+        return Err(AppError::Validation(
+            "Thang điểm hoặc thời hạn không hợp lệ.".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    let (pub_id, assign_id, status): (u64, u64, String) = sqlx::query_as(
+        "SELECT ap.id, ap.assignment_id, ap.status FROM assignment_publications ap
+         JOIN assignments a ON a.id = ap.assignment_id
+         JOIN classes c ON c.id = ap.class_id
+         WHERE ap.public_id = ? AND a.type = 'ESSAY' AND a.owner_teacher_id = ?
+           AND (c.workspace_id IS NULL OR c.workspace_id = ?) FOR UPDATE OF ap",
+    )
+    .bind(&public_id)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(missing)?;
+    if status != "DRAFT" {
+        return Err(AppError::Conflict(
+            "Chỉ có thể chỉnh sửa bài tự luận ở trạng thái Bản nháp.".into(),
+        ));
+    }
+    sqlx::query("UPDATE assignments SET title = ?, description = ?, instructions = ?, max_score = ?, updated_at = NOW() WHERE id = ?")
+        .bind(payload.title.trim())
+        .bind(payload.description.as_deref().map(str::trim))
+        .bind(payload.instructions.as_deref().map(str::trim))
+        .bind(payload.max_score)
+        .bind(assign_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE assignment_publications SET open_at = ?, due_at = ?, allow_late = ?, allow_resubmit = ?, updated_at = NOW() WHERE id = ?")
+        .bind(payload.open_at)
+        .bind(payload.due_at)
+        .bind(payload.allow_late)
+        .bind(payload.allow_resubmit)
+        .bind(pub_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(ApiResponse::ok(json!({"updated": true}))))
+}
+
+async fn delete_essay(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(public_id): Path<String>,
+) -> AppResult<Json<ApiResponse<Value>>> {
+    auth.require_role("teacher")?;
+    let mut tx = state.db.begin().await?;
+    let (pub_id, assign_id): (u64, u64) = sqlx::query_as(
+        "SELECT ap.id, ap.assignment_id FROM assignment_publications ap
+         JOIN assignments a ON a.id = ap.assignment_id
+         JOIN classes c ON c.id = ap.class_id
+         WHERE ap.public_id = ? AND a.type = 'ESSAY' AND a.owner_teacher_id = ?
+           AND (c.workspace_id IS NULL OR c.workspace_id = ?) FOR UPDATE OF ap",
+    )
+    .bind(&public_id)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(missing)?;
+    let sub_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM submissions WHERE assignment_publication_id = ?")
+            .bind(pub_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if sub_count > 0 {
+        return Err(AppError::Conflict(
+            "Không thể xóa bài tự luận đã có bài nộp.".into(),
+        ));
+    }
+    sqlx::query("DELETE FROM assignment_publications WHERE id = ?")
+        .bind(pub_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM assignments WHERE id = ?")
+        .bind(assign_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(ApiResponse::ok(json!({"deleted": true}))))
 }
 
 #[derive(Deserialize)]
@@ -547,14 +750,15 @@ async fn prompt_file(
     Path((public_id, index)): Path<(String, usize)>,
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
-    let (owner, attachments): (String, Option<DbJson<Vec<Attachment>>>) = sqlx::query_as(
-        "SELECT u.public_id, a.attachments FROM assignment_publications ap JOIN assignments a ON a.id = ap.assignment_id
+    let mut conn = state.db.acquire().await?;
+    let (owner_id, owner, attachments): (u64, String, Option<DbJson<Vec<Attachment>>>) = sqlx::query_as(
+        "SELECT a.owner_teacher_id, u.public_id, a.attachments FROM assignment_publications ap JOIN assignments a ON a.id = ap.assignment_id
          JOIN users u ON u.id = a.owner_teacher_id JOIN classes c ON c.id = ap.class_id
-         WHERE ap.public_id = ? AND a.type = 'ESSAY'
+         WHERE ap.public_id = ? AND a.type IN ('HOMEWORK', 'ESSAY')
            AND ((? AND (c.workspace_id IS NULL OR c.workspace_id = ?) AND (c.owner_teacher_id = ? OR EXISTS (
                 SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE'
                   AND cm.role IN ('OWNER','TEACHER','ASSISTANT'))))
-             OR (? AND ap.status IN ('PUBLISHED','CLOSED')
+             OR (? AND (ap.status = 'PUBLISHED' OR (ap.status = 'CLOSED' AND a.type = 'ESSAY'))
                  AND EXISTS(SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = ?
                            AND cm.status = 'ACTIVE' AND cm.role = 'STUDENT')
                  AND (ap.assignment_scope IS NULL OR ap.assignment_scope = 'all'
@@ -563,7 +767,38 @@ async fn prompt_file(
     )
     .bind(public_id).bind(auth.require_role("teacher").is_ok()).bind(auth.active_workspace_id)
     .bind(auth.user_id).bind(auth.user_id).bind(auth.require_role("student").is_ok())
-    .bind(auth.user_id).bind(auth.user_id).fetch_optional(&state.db).await?.ok_or_else(missing)?;
+    .bind(auth.user_id).bind(auth.user_id).fetch_optional(&mut *conn).await?.ok_or_else(missing)?;
+    let file = attachments
+        .as_ref()
+        .and_then(|files| files.0.get(index))
+        .ok_or_else(missing)?;
+    if let Some(id) = file
+        .teacher_file_public_id
+        .as_deref()
+        .filter(|id| is_valid_public_id(id))
+    {
+        return crate::modules::resources::storage::linked_teacher_file(
+            &state, conn, owner_id, id, &headers, false,
+        )
+        .await;
+    }
+    if let Some(key) = file.path.as_deref().filter(|key| {
+        key.strip_prefix(&format!("assignments/{owner}/"))
+            .is_some_and(crate::modules::resources::storage::valid_storage_key)
+    }) && let Some(binary) = crate::integrations::google_drive::objects::managed_binary(
+        &mut conn,
+        key,
+        owner_id,
+        &file.name,
+        file.mime.as_deref().unwrap_or("application/octet-stream"),
+        file.size.unwrap_or_default(),
+    )
+    .await?
+    {
+        drop(conn);
+        return binary.open(&state, &headers, false).await;
+    }
+    drop(conn);
     serve_attachment(&state, &owner, attachments, index, headers).await
 }
 

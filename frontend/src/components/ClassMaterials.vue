@@ -10,6 +10,12 @@ interface Lesson {
   description: string | null
   topic: string | null
   status: string
+  teaching_date?: string | null
+  teacher_name?: string | null
+  has_video?: boolean
+  attachment_count?: number
+  can_edit?: boolean
+  published_at?: string
 }
 
 interface Resource {
@@ -69,11 +75,48 @@ const uploads = ref<{ file: File; fileId?: string; resourceId?: string }[]>([])
 const uploadForm = ref({ title: '', description: '', topic: '' })
 const uploadedCount = ref(0)
 const removing = ref<ReturnType<typeof entries>[number]>()
+const deletingLesson = ref<Lesson>()
+const deleteLessonDialog = ref<HTMLDialogElement>()
 const previewTypes = new Set([
   'application/pdf', 'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-  'audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg',
-  'video/mp4', 'video/webm', 'video/quicktime',
+  'audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/webm', 'audio/aac', 'audio/x-m4a',
+  'video/mp4', 'video/webm', 'video/quicktime', 'text/plain',
 ])
+
+function extBadge(fileName: string) {
+  const ext = fileName.match(/\.([a-z\d]+)$/i)?.[1]?.toUpperCase() ?? 'FILE'
+  if (ext === 'PDF') return { label: 'PDF', cls: 'bg-rose-100 text-rose-700' }
+  if (['DOC', 'DOCX'].includes(ext)) return { label: 'DOC', cls: 'bg-blue-100 text-blue-700' }
+  if (['XLS', 'XLSX', 'CSV'].includes(ext)) return { label: 'XLS', cls: 'bg-emerald-100 text-emerald-700' }
+  if (['PPT', 'PPTX'].includes(ext)) return { label: 'PPT', cls: 'bg-amber-100 text-amber-800' }
+  if (['JPG', 'JPEG', 'PNG', 'WEBP', 'GIF'].includes(ext)) return { label: 'IMG', cls: 'bg-teal-100 text-teal-700' }
+  if (['MP4', 'WEBM', 'MOV', 'M4V'].includes(ext)) return { label: 'VID', cls: 'bg-violet-100 text-violet-700' }
+  if (['MP3', 'WAV', 'OGG', 'M4A', 'AAC'].includes(ext)) return { label: 'AUD', cls: 'bg-fuchsia-100 text-fuchsia-700' }
+  return { label: ext.slice(0, 4), cls: 'bg-slate-100 text-slate-700' }
+}
+
+function askDeleteLesson(item: Lesson) {
+  deletingLesson.value = item
+  dialogError.value = ''
+  deleteLessonDialog.value?.showModal()
+}
+
+async function confirmDeleteLesson() {
+  if (saving.value || !deletingLesson.value) return
+  saving.value = true
+  status.value = ''
+  dialogError.value = ''
+  try {
+    await apiRequest(`${props.endpoint}/lessons/${encodeURIComponent(deletingLesson.value.public_id)}`, { method: 'DELETE' })
+    deleteLessonDialog.value?.close()
+    status.value = 'Đã xóa bài giảng vĩnh viễn.'
+    await load()
+  } catch (cause) {
+    dialogError.value = cause instanceof Error ? cause.message : 'Không thể xóa bài giảng.'
+  } finally {
+    saving.value = false
+  }
+}
 const dateFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short' })
 const sizeFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 })
 
@@ -285,16 +328,35 @@ defineExpose({ createLesson, openUpload })
     <p v-else-if="!published.length" class="text-sm text-slate-600">{{ mode === 'lessons' ? 'Chưa có bài giảng.' : 'Chưa có tài liệu.' }}</p>
     <ul v-else class="space-y-2">
       <li v-for="item in published" :key="key(item)" class="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-slate-200 p-3">
-        <div class="min-w-0 flex-1 break-words">
-          <h3 class="font-semibold text-slate-900">{{ item.title }}</h3>
-          <p class="text-xs text-slate-600">{{ item.kind === 'lessons' ? item.topic || item.lesson_type : item.file_name }}</p>
-          <p v-if="item.kind === 'resources'" class="mt-1 text-xs text-slate-600">{{ mediaDetails(item) }}</p>
-          <span v-if="item.kind === 'lessons' && item.status === 'DRAFT'" class="text-xs font-semibold text-amber-800">Bản nháp</span>
-          <p v-if="item.description" class="mt-1 whitespace-pre-wrap text-sm text-slate-700">{{ item.description }}</p>
+        <div class="flex min-w-0 flex-1 items-start gap-3 break-words">
+          <span v-if="item.kind === 'resources'" class="mt-0.5 inline-flex shrink-0 rounded-lg px-2 py-1 text-[11px] font-extrabold" :class="extBadge(item.file_name).cls">
+            {{ extBadge(item.file_name).label }}
+          </span>
+          <span v-else-if="item.lesson_type === 'DOCUMENT'" class="mt-0.5 inline-flex shrink-0 rounded-lg bg-indigo-100 px-2 py-1 text-[11px] font-bold text-indigo-700">
+            📚 Giáo trình
+          </span>
+          <div class="min-w-0 flex-1">
+            <h3 class="font-semibold text-slate-900">{{ item.title }}</h3>
+            <div v-if="item.kind === 'lessons'" class="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span v-if="item.topic" class="rounded-full bg-slate-100 px-2 py-0.5 font-medium">{{ item.topic }}</span>
+              <span v-if="item.teaching_date">Ngày dạy: {{ item.teaching_date.split('-').reverse().join('/') }}</span>
+              <span v-if="item.teacher_name">GV: {{ item.teacher_name }}</span>
+              <span v-if="item.has_video" class="rounded-full bg-violet-50 px-2 py-0.5 font-medium text-violet-700">🎥 Video</span>
+              <span v-if="item.attachment_count" class="rounded-full bg-blue-50 px-2 py-0.5 font-medium text-blue-700">📎 {{ item.attachment_count }} tệp</span>
+              <span v-if="item.status === 'DRAFT'" class="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">Bản nháp</span>
+            </div>
+            <template v-else>
+              <p class="text-xs text-slate-600">{{ item.file_name }}</p>
+              <p class="mt-1 text-xs text-slate-600">{{ mediaDetails(item) }}</p>
+            </template>
+            <p v-if="item.description" class="mt-1 whitespace-pre-wrap text-sm text-slate-700">{{ item.description }}</p>
+          </div>
         </div>
         <div class="flex flex-wrap gap-2">
           <button v-if="item.kind === 'lessons'" type="button" class="min-h-[44px] rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700"
-            @click="lessonDialog?.open(item.public_id)">Mở bài giảng</button>
+            @click="lessonDialog?.open(item.public_id)">{{ item.lesson_type === 'DOCUMENT' ? 'Xem giáo trình' : 'Mở bài giảng' }}</button>
+          <button v-if="item.kind === 'lessons' && item.can_edit" type="button" class="min-h-[44px] rounded-xl bg-slate-100 px-3 text-sm font-semibold text-slate-700"
+            @click="lessonDialog?.open(item.public_id, true)">Sửa</button>
           <template v-if="item.kind === 'resources' && item.has_file">
             <a v-if="previewTypes.has(item.mime_type)" :href="`${endpoint}/${key(item)}/file?preview=true`" target="_blank" rel="noopener" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Xem online</a>
             <a :href="`${endpoint}/${key(item)}/file`" :download="item.file_name" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Tải xuống</a>
@@ -302,7 +364,8 @@ defineExpose({ createLesson, openUpload })
           <button v-if="item.kind === 'resources' && item.can_edit" type="button"
             class="min-h-[44px] rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700"
             :aria-label="`Sửa ${item.title}`" @click="editResource(item)">Sửa</button>
-          <button v-if="staff" type="button" :aria-label="`Gỡ ${item.title}`" class="min-h-[44px] px-3 text-sm font-semibold text-red-700" @click="askRemove(item)">Gỡ</button>
+          <button v-if="staff" type="button" :aria-label="`Gỡ ${item.title}`" class="min-h-[44px] px-3 text-sm font-semibold text-amber-800" @click="askRemove(item)">Gỡ</button>
+          <button v-if="item.kind === 'lessons' && item.can_edit" type="button" :aria-label="`Xóa ${item.title}`" class="min-h-[44px] px-3 text-sm font-semibold text-red-700" @click="askDeleteLesson(item)">Xóa</button>
         </div>
       </li>
     </ul>
@@ -352,8 +415,17 @@ defineExpose({ createLesson, openUpload })
         <p v-if="dialogError" role="alert" class="text-red-700">{{ dialogError }}</p>
         <p v-if="uploadedCount" role="status">Đã thêm {{ uploadedCount }} tài liệu.</p>
         <label class="block space-y-1">Tệp tài liệu
-          <input ref="filePicker" type="file" multiple :disabled="saving" class="block w-full rounded-lg border p-2" @change="chooseUploads">
+          <input ref="filePicker" type="file" multiple :disabled="saving"
+            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.jpg,.jpeg,.png,.webp,.gif,.mp3,.wav,.ogg,.m4a,.aac,.mp4,.webm,.mov,.zip,.rar,.7z"
+            class="block w-full rounded-lg border p-2" @change="chooseUploads">
+          <span class="block text-xs text-slate-500">Hỗ trợ PDF, Word, Excel, PowerPoint, ảnh, video, âm thanh, ZIP (tối đa 50 MiB/tệp).</span>
         </label>
+        <ul v-if="uploads.length" class="space-y-1">
+          <li v-for="(entry, idx) in uploads" :key="`${entry.file.name}-${idx}`" class="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-xs">
+            <span class="min-w-0 truncate">{{ entry.file.name }} ({{ sizeFormat.format(entry.file.size / 1024) }} KiB)</span>
+            <button type="button" :disabled="saving" class="min-h-[36px] shrink-0 px-2 font-semibold text-red-700" @click="uploads.splice(idx, 1)">✕</button>
+          </li>
+        </ul>
         <label v-if="uploads.length === 1 && uploadedCount === 0" class="block space-y-1">Tiêu đề
           <input v-model="uploadForm.title" maxlength="200" placeholder="Dùng tên tệp khi để trống" :disabled="saving" class="block min-h-[44px] w-full rounded-lg border px-2">
         </label>
@@ -370,6 +442,15 @@ defineExpose({ createLesson, openUpload })
           </button>
         </div>
       </form>
+    </dialog>
+    <dialog ref="deleteLessonDialog" aria-labelledby="class-lesson-delete" class="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl bg-white p-5 shadow-xl backdrop:bg-slate-900/50" @cancel="saving && $event.preventDefault()">
+      <h2 id="class-lesson-delete" class="font-bold text-red-700">Xóa bài giảng vĩnh viễn?</h2>
+      <p class="mt-2 break-words text-sm text-slate-600">Bài giảng “{{ deletingLesson?.title }}” sẽ bị xóa khỏi lớp và Kho học liệu.</p>
+      <p v-if="dialogError" role="alert" class="mt-2 text-sm text-red-700">{{ dialogError }}</p>
+      <div class="mt-3 flex flex-wrap justify-end gap-2">
+        <button type="button" autofocus :disabled="saving" class="min-h-[44px] px-3" @click="deleteLessonDialog?.close()">Hủy</button>
+        <button type="button" :disabled="saving" class="min-h-[44px] rounded-xl bg-red-700 px-3 font-semibold text-white disabled:opacity-60" @click="confirmDeleteLesson">Xác nhận xóa</button>
+      </div>
     </dialog>
     <ClassLessonDialog ref="lessonDialog" :endpoint="endpoint" @saved="lessonSaved" />
   </section>

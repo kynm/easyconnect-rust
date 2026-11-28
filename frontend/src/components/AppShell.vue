@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { WORKSPACE_ICONS } from '../data/workspaceIcons'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
-import { apiRequest, type NotificationItem } from '../services/api'
+import { apiRequest, type NotificationItem, type SubscriptionSummary } from '../services/api'
 import { disableWebPush, enableWebPush, getPushSettings } from '../services/webPush'
 
 const props = withDefaults(
@@ -26,6 +26,36 @@ const pushAvailable = ref(false)
 const pushRegistered = ref(false)
 const pushBusy = ref(false)
 const pushError = ref('')
+const teacherQuota = ref<SubscriptionSummary | null>(null)
+let quotaRequest: AbortController | null = null
+
+const quotaPercent = computed(() => {
+  const q = teacherQuota.value
+  if (!q) return 0
+  if (q.max_active_classes == null || q.max_active_classes <= 0) return 100
+  return Math.min(100, Math.round((q.active_classes_count / q.max_active_classes) * 100))
+})
+
+const quotaReached = computed(() => {
+  const q = teacherQuota.value
+  return q != null && q.max_active_classes != null && q.active_classes_count >= q.max_active_classes
+})
+
+async function loadTeacherQuota() {
+  quotaRequest?.abort()
+  if (activeSection.value !== 'teacher' || !auth.user) {
+    teacherQuota.value = null
+    return
+  }
+  const controller = new AbortController()
+  quotaRequest = controller
+  try {
+    const summary = await apiRequest<SubscriptionSummary>('/api/v1/subscription', { signal: controller.signal })
+    if (!controller.signal.aborted) teacherQuota.value = summary
+  } catch {
+    if (!controller.signal.aborted) teacherQuota.value = null
+  }
+}
 
 const activeSection = computed<'teacher' | 'student' | 'admin'>(() => {
   if (props.section) return props.section
@@ -155,7 +185,14 @@ onMounted(async () => {
   }
 })
 
-onUnmounted(() => window.removeEventListener('keydown', onSidebarShortcut))
+watch(() => [activeSection.value, auth.user?.public_id, auth.user?.active_workspace_public_id], () => {
+  void loadTeacherQuota()
+}, { immediate: true })
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onSidebarShortcut)
+  quotaRequest?.abort()
+})
 
 async function openNotifs() {
   notifOpen.value = !notifOpen.value
@@ -243,11 +280,57 @@ async function onLogout() {
             <span v-if="!narrowSidebar" class="truncate">{{ item.label }}</span>
           </RouterLink>
         </template>
+        <div v-if="activeSection === 'teacher'" class="pt-2">
+          <button
+            type="button"
+            :title="teacherCollapsed ? 'Mở rộng menu (Ctrl+B)' : 'Thu gọn menu (Ctrl+B)'"
+            :aria-label="teacherCollapsed ? 'Mở rộng thanh điều hướng' : 'Thu gọn thanh điều hướng'"
+            class="flex min-h-[40px] w-full items-center gap-3 rounded-xl px-3 text-xs font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-blue-700"
+            :class="narrowSidebar ? 'justify-center px-0' : ''"
+            @click="toggleSidebar"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <path :d="teacherCollapsed ? 'M9 3v18m5-12 3 3-3 3' : 'M9 3v18m7-12-3 3 3 3'" />
+            </svg>
+            <span v-if="!narrowSidebar" class="truncate">{{ teacherCollapsed ? 'Mở rộng menu' : 'Thu gọn menu' }}</span>
+          </button>
+        </div>
       </nav>
+      <div v-if="activeSection === 'teacher' && teacherQuota" class="shrink-0" :class="narrowSidebar ? 'p-2 flex justify-center' : 'px-3 pb-3'">
+        <div v-if="!narrowSidebar" class="rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-50 to-blue-50/50 p-3.5">
+          <div class="mb-2 flex items-center justify-between text-xs font-semibold">
+            <span class="text-slate-700">Lớp đang hoạt động</span>
+            <span class="font-bold tabular-nums" :class="quotaReached ? 'text-amber-600' : 'text-blue-700'">
+              {{ teacherQuota.active_classes_count }} / {{ teacherQuota.max_active_classes ?? '∞' }}
+            </span>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200" role="progressbar" aria-label="Hạn mức lớp đang sử dụng" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="quotaPercent">
+            <div class="h-full rounded-full transition-all duration-300" :class="teacherQuota.max_active_classes == null ? 'bg-emerald-500' : quotaReached ? 'bg-amber-500' : 'bg-blue-600'" :style="{ width: `${quotaPercent}%` }" />
+          </div>
+          <div class="mt-2.5 flex items-center justify-between gap-2">
+            <span class="truncate text-[10px] font-bold uppercase text-slate-500">Gói {{ teacherQuota.package_name }}</span>
+            <RouterLink to="/teacher/subscription" class="shrink-0 text-[11px] font-bold text-blue-600 hover:text-blue-700">
+              {{ teacherQuota.package_code !== 'UNLIMITED' ? 'Nâng cấp →' : 'Quản lý' }}
+            </RouterLink>
+          </div>
+        </div>
+        <RouterLink v-else to="/teacher/subscription"
+          :title="`Hạn mức: ${teacherQuota.active_classes_count}/${teacherQuota.max_active_classes ?? '∞'} lớp (${teacherQuota.package_name})`"
+          aria-label="Thông tin gói cước và hạn mức lớp"
+          class="flex h-11 w-11 flex-col items-center justify-center rounded-xl border text-[10px] font-black transition"
+          :class="quotaReached ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100' : 'border-blue-100 bg-blue-50 text-blue-700 hover:bg-blue-100'">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4"><path :d="WORKSPACE_ICONS.subscription" /></svg>
+          <span class="mt-0.5 leading-none tabular-nums">{{ teacherQuota.active_classes_count }}/{{ teacherQuota.max_active_classes ?? '∞' }}</span>
+        </RouterLink>
+      </div>
       <div class="border-t border-slate-100 px-3.5 py-2">
         <RouterLink to="/account/security" class="flex min-h-[44px] items-center gap-2 rounded-xl px-2 text-xs font-semibold hover:bg-slate-100" :class="{ 'justify-center': narrowSidebar }" aria-label="Bảo mật và khôi phục tài khoản">
           <span class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-blue-100 font-bold text-blue-700" aria-hidden="true">{{ userInitial }}</span>
-          <span v-if="!narrowSidebar" class="truncate">{{ auth.user?.name || 'Bảo mật & Khôi phục' }}</span>
+          <div v-if="!narrowSidebar" class="min-w-0">
+            <p class="truncate font-bold text-slate-900">{{ auth.user?.name || 'Bảo mật & Khôi phục' }}</p>
+            <p v-if="auth.user?.email" class="truncate text-[11px] font-normal text-slate-500">{{ auth.user.email }}</p>
+          </div>
         </RouterLink>
       </div>
     </aside>

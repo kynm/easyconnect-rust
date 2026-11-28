@@ -42,7 +42,26 @@ let requestKey: string | null = null
 const saving = ref(false)
 
 async function load() {
-  assignments.value = await apiRequest<AssignmentItem[]>('/api/v1/learning/assignments')
+  const classQuery = typeof route.query.class === 'string' && route.query.class ? `?class_public_id=${encodeURIComponent(route.query.class)}` : ''
+  assignments.value = await apiRequest<AssignmentItem[]>(`/api/v1/learning/assignments${classQuery}`)
+}
+
+function statusBadge(item: AssignmentItem) {
+  if (item.score !== null || item.submission_status === 'GRADED') return { label: 'Đã chấm', cls: 'bg-blue-50 text-blue-700' }
+  if (item.submission_status === 'LATE') return { label: 'Nộp muộn', cls: 'bg-amber-100 text-amber-800' }
+  if (item.submission_status) return { label: 'Đã nộp', cls: 'bg-emerald-50 text-emerald-700' }
+  if (item.due_at && Date.parse(item.due_at) < Date.now()) return { label: 'Quá hạn', cls: 'bg-red-100 text-red-700' }
+  return { label: 'Chưa nộp', cls: 'bg-slate-100 text-slate-700' }
+}
+
+function closedReason(item: AssignmentItem) {
+  const now = Date.now()
+  if (item.status !== 'PUBLISHED') return 'Bài tập đã đóng.'
+  if (item.open_at && now < Date.parse(item.open_at)) return 'Chưa đến thời gian mở nộp bài.'
+  if (item.due_at && !item.allow_late && now > Date.parse(item.due_at)) return 'Đã quá hạn nộp bài.'
+  if (item.submission_status === 'GRADED') return 'Bài đã được chấm điểm.'
+  if (item.submission_status && (!item.allow_resubmit || item.resubmission_locked)) return 'Bài tập không cho phép nộp lại.'
+  return ''
 }
 
 onMounted(async () => {
@@ -155,8 +174,8 @@ async function submit(item: AssignmentItem) {
         >
           <div class="flex items-start justify-between gap-2">
             <h2 class="font-bold text-slate-900">{{ item.title }}</h2>
-            <span class="shrink-0 rounded-md bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700">
-              {{ item.score !== null ? 'Đã chấm' : item.submission_status ? 'Đã nộp' : 'Chưa nộp' }}
+            <span class="shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold" :class="statusBadge(item).cls">
+              {{ statusBadge(item).label }}
             </span>
           </div>
           <p class="mt-1 text-sm text-slate-500">{{ item.class_name }} · {{ item.due_at ? new Date(item.due_at).toLocaleString('vi-VN') : 'Không giới hạn hạn nộp' }}</p>
@@ -166,7 +185,7 @@ async function submit(item: AssignmentItem) {
           <p v-if="item.instructions" class="mt-2 whitespace-pre-wrap break-words text-sm">{{ item.instructions }}</p>
           <ul v-if="item.prompt_files.length" class="mt-2 space-y-1 text-sm">
             <li v-for="file in item.prompt_files" :key="file.index">
-              <a :href="`/api/v1/essay-assessments/${item.public_id}/files/${file.index}`" class="break-all text-blue-700 underline">Tệp đề {{ file.name }}</a>
+              <a :href="`/api/v1/assignment-publications/${item.public_id}/files/${file.index}`" class="break-all text-blue-700 underline">Tệp đề {{ file.name }}</a>
             </li>
           </ul>
           <p class="mt-3 text-xs text-slate-500">Thang điểm: {{ item.max_score }}</p>
@@ -189,6 +208,7 @@ async function submit(item: AssignmentItem) {
           <button v-if="canSubmit(item) && active !== item.public_id" type="button" class="mt-2 min-h-[44px] font-semibold text-blue-700" @click="edit(item)">
             {{ item.submission_status ? 'Nộp lại' : 'Làm bài' }}
           </button>
+          <p v-else-if="!canSubmit(item) && closedReason(item)" class="mt-2 text-xs text-slate-500">{{ closedReason(item) }}</p>
           <p v-if="!acceptsText(item)" class="mt-2 text-sm text-slate-600">Bài tập yêu cầu nộp tệp.</p>
           <form v-if="active === item.public_id" class="mt-3 space-y-2" @submit.prevent="submit(item)">
             <p v-if="submitError" role="alert" class="text-sm text-red-700">{{ submitError }}</p>
@@ -197,9 +217,15 @@ async function submit(item: AssignmentItem) {
             </label>
             <label v-if="acceptsFiles(item)" class="block text-sm font-semibold">
               Tệp bài làm
-              <input type="file" multiple :required="!acceptsText(item)" :accept="item.assignment_type === 'ESSAY' ? '.pdf,.docx,.jpg,.jpeg,.png' : '.pdf,.docx,.xlsx,.pptx,.zip,.jpg,.jpeg,.png,.webp'"
+              <input type="file" multiple :required="!acceptsText(item)" :accept="item.assignment_type === 'ESSAY' ? '.pdf,.doc,.docx,.jpg,.jpeg,.png,.webp' : 'audio/*,image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.7z'"
                 class="mt-1 block min-h-[44px] w-full rounded-lg border px-2 py-2 text-xs font-normal" @change="selectFiles" />
             </label>
+            <ul v-if="attachments.length" class="space-y-1 text-xs">
+              <li v-for="(file, idx) in attachments" :key="`${file.name}-${idx}`" class="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1">
+                <span class="min-w-0 truncate">{{ file.name }}</span>
+                <button type="button" class="min-h-[32px] shrink-0 px-2 font-semibold text-red-700" @click="attachments.splice(idx, 1)">✕</button>
+              </li>
+            </ul>
             <button type="button" :disabled="saving" class="mr-2 min-h-[44px] rounded-lg border px-3" @click="active = null">Hủy</button>
             <button type="submit" :disabled="saving || (!attachments.length && (!acceptsText(item) || !content.trim()))" class="min-h-[44px] rounded-lg bg-blue-600 px-3 font-semibold text-white disabled:opacity-50">Nộp bài</button>
           </form>

@@ -3,10 +3,12 @@ use crate::error::{AppError, AppResult};
 use crate::security::audit::record_audit;
 use crate::security::password::{hash_password, needs_rehash, verify_password};
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
-use axum::extract::{FromRequestParts, OptionalFromRequestParts, Path, State};
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, USER_AGENT};
+use axum::extract::{FromRequestParts, OptionalFromRequestParts, Path, Request, State};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, COOKIE, SET_COOKIE, USER_AGENT};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue};
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
@@ -16,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
+use std::sync::{Arc, Mutex};
 use subtle::ConstantTimeEq;
 use utoipa::ToSchema;
 use validator::Validate;
@@ -94,12 +97,69 @@ struct SessionRow {
     active_workspace_public_id: Option<String>,
     active_workspace_role: Option<String>,
     csrf_token: String,
+    expires_at: chrono::NaiveDateTime,
+    last_activity_at: chrono::NaiveDateTime,
 }
 
 const CSRF_HEADER: &str = "x-csrf-token";
+const SESSION_SLIDE_INTERVAL_MINUTES: i64 = 5;
 
 #[derive(Clone)]
 pub struct SessionCsrf(String);
+
+#[derive(Clone, Default)]
+pub struct SessionCookieSlot(Arc<Mutex<Option<Cookie<'static>>>>);
+
+/// Middleware that attaches a refreshed `Set-Cookie` header when an active session slides forward.
+pub async fn session_sliding_middleware(mut req: Request, next: Next) -> Response {
+    let slot = SessionCookieSlot::default();
+    req.extensions_mut().insert(slot.clone());
+    let mut res = next.run(req).await;
+    if let Ok(mut guard) = slot.0.lock()
+        && let Some(cookie) = guard.take()
+        && let Ok(val) = HeaderValue::from_str(&cookie.encoded().to_string())
+    {
+        let cookie_prefix = format!("{}=", cookie.name());
+        let already_set = res
+            .headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|s| s.starts_with(&cookie_prefix));
+        if !already_set {
+            res.headers_mut().append(SET_COOKIE, val);
+        }
+    }
+    res
+}
+
+/// Extract all 64-char hex session ID candidates matching `cookie_name` across all `Cookie` headers.
+/// Prevents wildcard parent-domain cookies (e.g., legacy `.easycheck.io.vn` `easyconnect_session`)
+/// from shadowing the host-only Rust session cookie when browsers send duplicate cookie names.
+fn extract_session_candidates(headers: &HeaderMap, cookie_name: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    for header_val in headers.get_all(COOKIE) {
+        let Ok(raw) = header_val.to_str() else {
+            continue;
+        };
+        for pair in raw.split(';') {
+            let Some((raw_name, raw_value)) = pair.split_once('=') else {
+                continue;
+            };
+            if raw_name.trim() != cookie_name {
+                continue;
+            }
+            let value = raw_value.trim().trim_matches('"');
+            if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let candidate = value.to_string();
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
+            }
+        }
+    }
+    candidates
+}
 
 impl FromRequestParts<AppState> for AuthContext {
     type Rejection = AppError;
@@ -108,18 +168,17 @@ impl FromRequestParts<AppState> for AuthContext {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        // 1. Check host-only server-side session cookie first
-        let jar = CookieJar::from_headers(&parts.headers);
-        if let Some(cookie) = jar.get(&state.config.session_cookie_name) {
-            let sid = cookie.value();
-            if sid.len() == 64
-                && let Some(sess) = sqlx::query_as::<_, SessionRow>(
-                    "SELECT id, user_id, active_workspace_public_id, active_workspace_role, csrf_token
-                     FROM ec_sessions WHERE id = ? AND expires_at > UTC_TIMESTAMP() LIMIT 1",
-                )
-                .bind(sid)
-                .fetch_optional(&state.db)
-                .await?
+        // 1. Check host-only server-side session cookie first (resilient to duplicate cookie names)
+        let candidates =
+            extract_session_candidates(&parts.headers, &state.config.session_cookie_name);
+        for sid in candidates {
+            if let Some(sess) = sqlx::query_as::<_, SessionRow>(
+                "SELECT id, user_id, active_workspace_public_id, active_workspace_role, csrf_token, expires_at, last_activity_at
+                 FROM ec_sessions WHERE id = ? AND expires_at > UTC_TIMESTAMP() LIMIT 1",
+            )
+            .bind(&sid)
+            .fetch_optional(&state.db)
+            .await?
                 && let Some(uid) = sess.user_id
             {
                 if !parts.method.is_safe()
@@ -129,6 +188,39 @@ impl FromRequestParts<AppState> for AuthContext {
                 {
                     return Err(AppError::InvalidCsrf);
                 }
+
+                // Sliding session refresh (throttled to every 5 minutes, never shortens remember-me)
+                let now = Utc::now().naive_utc();
+                if parts.uri.path() != "/api/v1/auth/logout"
+                    && now - sess.last_activity_at
+                        >= Duration::minutes(SESSION_SLIDE_INTERVAL_MINUTES)
+                {
+                    let sliding_expires =
+                        now + Duration::minutes(state.config.session_lifetime_minutes);
+                    let new_expires_at = sess.expires_at.max(sliding_expires);
+                    let _ = sqlx::query(
+                        "UPDATE ec_sessions SET last_activity_at = ?, expires_at = ? WHERE id = ?",
+                    )
+                    .bind(now)
+                    .bind(new_expires_at)
+                    .bind(&sess.id)
+                    .execute(&state.db)
+                    .await;
+
+                    if let Some(slot) = parts.extensions.get::<SessionCookieSlot>()
+                        && let Ok(mut guard) = slot.0.lock()
+                    {
+                        let remaining_minutes = (new_expires_at - now)
+                            .num_minutes()
+                            .max(state.config.session_lifetime_minutes);
+                        *guard = Some(build_session_cookie(
+                            state,
+                            sess.id.clone(),
+                            remaining_minutes,
+                        ));
+                    }
+                }
+
                 parts.extensions.insert(SessionCsrf(sess.csrf_token));
                 return build_auth_context(
                     state,
@@ -945,4 +1037,57 @@ pub(crate) async fn new_session_owner(
 ) -> AppResult<((), AuthUserDto)> {
     let updated = build_auth_context(state, user_id, session_id, ws_pub, ws_role).await?;
     Ok(((), to_user_dto(&updated)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_session_candidates;
+    use axum::http::header::COOKIE;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn extract_session_candidates_ignores_legacy_wildcard_cookie_in_either_order()
+    -> Result<(), axum::http::header::InvalidHeaderValue> {
+        let rust_sid = "a".repeat(64);
+        let laravel_cookie = "eyJpdiI6IkxhcmF2ZWxMZWdhY3lDb29raWVPbkRvdEVhc3ljaGVjayJ9";
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_str(&format!(
+                "easyconnect_session={rust_sid}; easyconnect_session={laravel_cookie}"
+            ))?,
+        );
+        assert_eq!(
+            extract_session_candidates(&headers, "easyconnect_session"),
+            vec![rust_sid.clone()]
+        );
+
+        let mut reversed = HeaderMap::new();
+        reversed.insert(
+            COOKIE,
+            HeaderValue::from_str(&format!(
+                "XSRF-TOKEN=abc; easyconnect_session={laravel_cookie}; easyconnect_session={rust_sid}"
+            ))?,
+        );
+        assert_eq!(
+            extract_session_candidates(&reversed, "easyconnect_session"),
+            vec![rust_sid.clone()]
+        );
+
+        let mut multi_header = HeaderMap::new();
+        multi_header.append(
+            COOKIE,
+            HeaderValue::from_str(&format!("easyconnect_session={rust_sid}"))?,
+        );
+        multi_header.append(
+            COOKIE,
+            HeaderValue::from_str(&format!("easyconnect_session={laravel_cookie}"))?,
+        );
+        assert_eq!(
+            extract_session_candidates(&multi_header, "easyconnect_session"),
+            vec![rust_sid]
+        );
+        Ok(())
+    }
 }

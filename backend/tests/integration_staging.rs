@@ -122,6 +122,228 @@ async fn submit_test_file(
         .unwrap()
 }
 
+#[tokio::test]
+async fn class_teaching_staff_respects_workspace_primary_role_and_transfer() {
+    let Some(app) = setup_app().await else {
+        eprintln!("SKIPPING MySQL integration test (staging DB unavailable)");
+        return;
+    };
+    async fn register(app: &axum::Router, role: &str) -> (String, String, Value) {
+        let public = new_public_id().to_ascii_lowercase();
+        let username = format!("staff_{}", &public[10..]);
+        let email = format!("{username}@example.test");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/auth/register")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"name":"QA class staffing","username":username,"email":email,
+                "password":"QA_class_staff!123","role":role})
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        (
+            cookie,
+            email,
+            read_json(response).await["data"]["user"].clone(),
+        )
+    }
+    let (primary, _, owner) = register(&app, "TEACHER").await;
+    let (colleague, email, teacher) = register(&app, "TEACHER").await;
+    let (student, student_email, _) = register(&app, "STUDENT").await;
+    let created = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/classes",
+        &primary,
+        json!({"name":"Lớp kiểm tra nhân sự"}),
+        StatusCode::OK,
+    )
+    .await;
+    let class = format!("/api/v1/classes/{}", created["public_id"].as_str().unwrap());
+    let cover = format!("{class}/cover");
+    let invalid_image = "--coverqa\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cover.png\"\r\nContent-Type: image/png\r\n\r\n<html>bad image</html>\r\n--coverqa--\r\n";
+    let invalid_cover = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(&cover)
+                .header(header::COOKIE, &primary)
+                .header("x-csrf-token", csrf_header(&app, &primary).await)
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=coverqa",
+                )
+                .body(Body::from(invalid_image))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid_cover.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assignment_request(
+        &app,
+        Method::DELETE,
+        &cover,
+        &student,
+        Value::Null,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let staff = format!("{class}/teaching-staff");
+    let teacher_path = format!("{staff}/{}", teacher["public_id"].as_str().unwrap());
+    let invite = json!({"email":email, "role":"ASSISTANT"});
+    assignment_request(
+        &app,
+        Method::POST,
+        &staff,
+        &colleague,
+        invite.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &staff,
+        &student,
+        invite.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &staff,
+        &primary,
+        json!({"email":student_email,"role":"TEACHER"}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &staff,
+        &primary,
+        invite.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::GET,
+        &class,
+        &colleague,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let switch = format!(
+        "/api/v1/workspaces/{}/switch",
+        owner["active_workspace_public_id"].as_str().unwrap()
+    );
+    assignment_request(
+        &app,
+        Method::POST,
+        &switch,
+        &colleague,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let shared = assignment_request(
+        &app,
+        Method::GET,
+        &class,
+        &colleague,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(shared["member_role"], "ASSISTANT");
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &teacher_path,
+        &primary,
+        json!({"role":"TEACHER"}),
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::DELETE,
+        &teacher_path,
+        &primary,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::GET,
+        &class,
+        &colleague,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assignment_request(&app, Method::POST, &staff, &primary, invite, StatusCode::OK).await;
+    let transfer = format!("{teacher_path}/primary");
+    assignment_request(
+        &app,
+        Method::POST,
+        &transfer,
+        &colleague,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &transfer,
+        &primary,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let promoted = assignment_request(
+        &app,
+        Method::GET,
+        &class,
+        &colleague,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let former_primary = assignment_request(
+        &app,
+        Method::GET,
+        &class,
+        &primary,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(promoted["member_role"], "OWNER");
+    assert_eq!(former_primary["member_role"], "TEACHER");
+}
+
 async fn check_class_feed(app: &axum::Router, class: &str, teacher: &str, student: &str) {
     let feed = format!("/api/v1/classes/{class}/feed");
     let settings = format!("{feed}/settings");
@@ -673,6 +895,16 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
     )
     .await;
     let details = format!("{create_lesson}/{}", public_id.as_str().unwrap());
+    let historical_blocks = json!([
+        {"type":"content","content":"**Bài mẫu**"},
+        {"type":"attachment","path":format!("lessons/{}/original.pdf", body["data"]["user"]["public_id"].as_str().unwrap()),"name":"original.pdf","mime":"application/pdf"}
+    ]);
+    sqlx::query("UPDATE lessons SET blocks = ? WHERE public_id = ?")
+        .bind(sqlx::types::Json(historical_blocks))
+        .bind(public_id.as_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
     let lesson = assignment_request(
         &app,
         Method::GET,
@@ -685,6 +917,20 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
     assert_eq!(lesson["content"], "**Bài mẫu**");
     assert!(lesson.get("id").is_none());
     assert_eq!(lesson["can_edit"], false);
+    assert_eq!(lesson["attachments"][0]["name"], "original.pdf");
+    assert!(lesson["attachments"][0]["legacy_key"].is_null());
+    let edit_details = assignment_request(
+        &app,
+        Method::GET,
+        &details,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    lesson_fields["remove_legacy_keys"] = json!([edit_details["attachments"][0]["legacy_key"]
+        .as_str()
+        .unwrap()]);
     lesson_fields["status"] = json!("DRAFT");
     assignment_request(
         &app,
@@ -704,6 +950,16 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
         StatusCode::OK,
     )
     .await;
+    let saved_lesson = assignment_request(
+        &app,
+        Method::GET,
+        &details,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(saved_lesson["attachments"], json!([]));
     assignment_request(
         &app,
         Method::GET,
@@ -2066,6 +2322,55 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     )
     .await;
     assert_eq!(student_items[0]["my_feedback"], "Đã hoàn thành bài mẫu.");
+    let matrix = format!("{roadmap}/{phase_id}/matrix");
+    let batch = format!("{items}/{item_id}/evaluate-batch");
+    let body = json!({"evaluations":[{"student_public_id":assigned_student, "status":"EXCELLENT",
+        "score":"100", "feedback":"Nội dung hàng loạt"}]});
+    assignment_request(
+        &app,
+        Method::GET,
+        &matrix,
+        &student_cookie,
+        Value::Null,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &batch,
+        &student_cookie,
+        body.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let updated = assignment_request(
+        &app,
+        Method::POST,
+        &batch,
+        &teacher_cookie,
+        body,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(updated["evaluated_count"], 1);
+    let report = assignment_request(
+        &app,
+        Method::GET,
+        &matrix,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let evaluation = report["rows"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["item_public_id"] == item_id)
+        .unwrap();
+    assert_eq!(evaluation["status"], "EXCELLENT");
+    assert_eq!(evaluation["feedback"], "Đã hoàn thành bài mẫu.");
     let progress = assignment_request(
         &app,
         Method::GET,
@@ -2902,6 +3207,50 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
         "/api/v1/attempts/start/{}",
         quick["assignment_public_id"].as_str().unwrap()
     );
+    let override_path = format!(
+        "/api/v1/quiz-assignments/{}/overrides",
+        quick["assignment_public_id"].as_str().unwrap()
+    );
+    let override_data =
+        json!({"student_public_id":assigned_student,"extra_minutes":5,"extra_attempts":1});
+    assignment_request(
+        &app,
+        Method::POST,
+        &override_path,
+        &student_cookie,
+        override_data.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &override_path,
+        &teacher_cookie,
+        json!({"student_public_id":new_public_id(),"extra_minutes":5}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::POST,
+        &override_path,
+        &teacher_cookie,
+        override_data,
+        StatusCode::OK,
+    )
+    .await;
+    let overrides = assignment_request(
+        &app,
+        Method::GET,
+        &override_path,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(overrides[0]["duration_minutes"], 20);
+    assert_eq!(overrides[0]["attempt_limit"], 3);
     let first = assignment_request(
         &app,
         Method::POST,
@@ -2912,6 +3261,26 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     )
     .await;
     let first_questions = first["questions"].as_array().unwrap();
+    assert_eq!(first["remaining_seconds"], 1200);
+    assignment_request(
+        &app,
+        Method::POST,
+        &override_path,
+        &teacher_cookie,
+        json!({"student_public_id":assigned_student,"extra_minutes":10}),
+        StatusCode::OK,
+    )
+    .await;
+    let resumed = assignment_request(
+        &app,
+        Method::POST,
+        &quick_start,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(resumed["expires_at"], first["expires_at"]);
     assert_eq!(first_questions.len(), 3);
     assert_eq!(first_questions[0]["content"], "Câu nhóm 1");
     assert_eq!(first_questions[1]["content"], "Câu nhóm 2");
@@ -3525,6 +3894,30 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
         comments["data"][0]["comment"],
         "Nội dung nhận xét đã cập nhật"
     );
+    let notifications = assignment_request(
+        &app,
+        Method::GET,
+        "/api/v1/notifications",
+        &s_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let action = format!("/student/classes/{cls_pub}?tab=comments");
+    let notices: Vec<_> = notifications
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["action_url"] == action)
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["title"], "Nhận xét mới từ giáo viên");
+    assert!(
+        !notices[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Nội dung nhận xét")
+    );
     let bulk_path = format!("{comment_path}/bulk");
     let bulk_body = json!({
         "period_type": "CUSTOM", "period_key": "phase-qa",
@@ -3742,4 +4135,384 @@ async fn wave_b_security_files_range206_comments_and_exam_upload() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(read_json(res).await["data"]["standalone"], true);
+}
+
+#[tokio::test]
+async fn session_resists_duplicate_legacy_cookie_and_slides_expiry() {
+    let Some((app, db)) = setup_app_with_db().await else {
+        return;
+    };
+
+    let suffix = new_public_id().to_ascii_lowercase();
+    let username = format!("sess_{}", &suffix[..12]);
+    let register_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "Session Test Teacher",
+                        "username": username,
+                        "password": "Password123!",
+                        "role": "TEACHER"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(register_res.status(), StatusCode::OK);
+
+    let set_cookie = register_res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let rust_cookie = set_cookie.split(';').next().unwrap().to_string();
+    let sid = rust_cookie.strip_prefix("easyconnect_session=").unwrap();
+    let legacy_laravel_cookie = "easyconnect_session=eyJpdiI6IlE5dzlIK3FIRFJ0eTJxbEdMdm1ORHc9PSIsInZhbHVlIjoiZTMxWEpFODRrTFdTVGw5In0%3D";
+
+    // 1. Rust cookie followed by wildcard Laravel cookie (previously caused immediate 401)
+    let res_rust_first = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/session")
+                .header(
+                    header::COOKIE,
+                    format!("{rust_cookie}; {legacy_laravel_cookie}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_rust_first.status(), StatusCode::OK);
+
+    // 2. Wildcard Laravel cookie followed by Rust cookie
+    let res_laravel_first = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/session")
+                .header(
+                    header::COOKIE,
+                    format!("{legacy_laravel_cookie}; {rust_cookie}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_laravel_first.status(), StatusCode::OK);
+
+    // 3. Sliding session refresh extends expires_at and re-issues Set-Cookie after 5+ min activity gap
+    let before_expires: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT expires_at FROM ec_sessions WHERE id = ?")
+            .bind(sid)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+
+    sqlx::query(
+        "UPDATE ec_sessions
+         SET last_activity_at = UTC_TIMESTAMP() - INTERVAL 10 MINUTE,
+             expires_at = UTC_TIMESTAMP() + INTERVAL 100 MINUTE
+         WHERE id = ?",
+    )
+    .bind(sid)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let shrunk_expires: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT expires_at FROM ec_sessions WHERE id = ?")
+            .bind(sid)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(shrunk_expires < before_expires);
+
+    let res_slid = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/session")
+                .header(header::COOKIE, &rust_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_slid.status(), StatusCode::OK);
+    let refreshed_cookie = res_slid
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        refreshed_cookie.starts_with("easyconnect_session="),
+        "expected sliding session Set-Cookie header, got: {refreshed_cookie}"
+    );
+
+    let after_expires: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT expires_at FROM ec_sessions WHERE id = ?")
+            .bind(sid)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(
+        after_expires > shrunk_expires,
+        "expected expires_at to slide forward: {after_expires} > {shrunk_expires}"
+    );
+}
+
+#[tokio::test]
+async fn migrated_ai_knowledge_endpoints_and_deployment_ai_summary() {
+    let Some((app, db)) = setup_app_with_db().await else {
+        eprintln!("SKIPPING MySQL integration test (staging DB unavailable)");
+        return;
+    };
+
+    // 1. /llms.txt and /llms-full.txt serve standalone Vietnamese AI knowledge with zero EasyCheck leaks
+    let llms_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/llms.txt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(llms_res.status(), StatusCode::OK);
+    assert_eq!(
+        llms_res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/markdown; charset=utf-8")
+    );
+    assert_eq!(
+        llms_res
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("public, max-age=3600")
+    );
+    let llms_text = String::from_utf8(
+        llms_res
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+
+    let llms_full_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/llms-full.txt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(llms_full_res.status(), StatusCode::OK);
+    let llms_full_text = String::from_utf8(
+        llms_full_res
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert_ne!(
+        llms_full_text, llms_text,
+        "/llms-full.txt must serve the dedicated full knowledge base, not an alias of /llms.txt"
+    );
+    assert!(llms_full_text.contains("## 1. Định Nghĩa & Định Danh Thực Thể"));
+    assert!(llms_full_text.contains("## 2. Câu Hỏi Thường Gặp Cốt Lõi Dành Cho AI"));
+    assert!(llms_full_text.contains("Authoritative Server Timer"));
+
+    // 2. GET / with Accept: text/markdown returns standalone Markdown representation
+    let md_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::ACCEPT, "text/markdown")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(md_res.status(), StatusCode::OK);
+    assert_eq!(
+        md_res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/markdown; charset=utf-8")
+    );
+    assert!(
+        md_res
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .any(|v| v.to_str().unwrap_or("").contains("Accept"))
+    );
+    let md_text = String::from_utf8(
+        md_res
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(md_text.contains("# EasyConnect — Classroom management"));
+    assert!(md_text.contains("/llms-full.txt"));
+
+    for doc in [&llms_text, &llms_full_text, &md_text] {
+        for forbidden in [
+            "api.easycheck.io.vn",
+            "student_connection_codes",
+            "EC-XXXX-XXXX",
+            "/phu-huynh",
+            "/easyconnect-va-easycheck",
+            "/diem-danh",
+            "/hoc-phi",
+        ] {
+            assert!(
+                !doc.contains(forbidden),
+                "AI knowledge document leaked forbidden EasyCheck reference: {forbidden}"
+            );
+        }
+    }
+
+    // 3. /api/v1/admin/deployments preserves legacy deployments.ai_summary & enforces RBAC + ULID-only output
+    let suffix = ulid::Ulid::new().to_string().to_ascii_lowercase();
+    let teacher_user = format!("ai_dep_t_{}", &suffix[18..]);
+    let admin_user = format!("ai_dep_a_{}", &suffix[18..]);
+    let dep_pub_id = ulid::Ulid::new().to_string();
+    let expected_summary = format!("Tóm tắt AI kiểm thử {suffix}");
+
+    let register_user = |username: String| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/api/v1/auth/register")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            json!({
+                                "name": "Người dùng kiểm thử AI",
+                                "username": username,
+                                "password": "AiMigration@2026",
+                                "role": "TEACHER"
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            res.headers()
+                .get(header::SET_COOKIE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_string()
+        }
+    };
+
+    let teacher_cookie = register_user(teacher_user).await;
+    let admin_cookie = register_user(admin_user.clone()).await;
+
+    sqlx::query("UPDATE users SET default_role = 'ADMIN' WHERE username = ?")
+        .bind(&admin_user)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Non-admin must be rejected (403)
+    let forbidden_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/admin/deployments")
+                .header(header::COOKIE, &teacher_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forbidden_res.status(), StatusCode::FORBIDDEN);
+
+    sqlx::query(
+        "INSERT INTO deployments (public_id, environment, branch, previous_commit, target_commit, status, risk_level, ai_summary, duration, created_at, updated_at)
+         VALUES (?, 'staging', 'main', '1111111111111111111111111111111111111111', '2222222222222222222222222222222222222222', 'COMPLETED', 'LOW', ?, 42, NOW(), NOW())",
+    )
+    .bind(&dep_pub_id)
+    .bind(&expected_summary)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let admin_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/admin/deployments")
+                .header(header::COOKIE, &admin_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_res.status(), StatusCode::OK);
+    let body = read_json(admin_res).await;
+
+    sqlx::query("DELETE FROM deployments WHERE public_id = ?")
+        .bind(&dep_pub_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let rows = body["data"].as_array().expect("deployments data array");
+    let matched = rows
+        .iter()
+        .find(|row| row["public_id"].as_str() == Some(dep_pub_id.as_str()))
+        .expect("inserted deployment must appear in admin deployments list");
+    assert_eq!(
+        matched["ai_summary"].as_str(),
+        Some(expected_summary.as_str())
+    );
+    assert_eq!(matched["risk_level"].as_str(), Some("LOW"));
+    assert_eq!(matched["branch"].as_str(), Some("main"));
+    assert_eq!(matched["environment"].as_str(), Some("staging"));
+    assert_eq!(matched["duration"].as_u64(), Some(42));
+    assert!(
+        matched.get("id").is_none() && matched.get("started_by").is_none(),
+        "must not leak internal integer IDs"
+    );
 }

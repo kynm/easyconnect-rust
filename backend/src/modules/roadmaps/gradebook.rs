@@ -25,6 +25,8 @@ struct Student {
     id: u64,
     public_id: String,
     name: String,
+    email: Option<String>,
+    avatar_url: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -46,6 +48,8 @@ struct Cell {
 struct Row {
     student_public_id: String,
     student_name: String,
+    student_email: Option<String>,
+    student_avatar_url: Option<String>,
     cells: Vec<Cell>,
     overall_average: Decimal,
 }
@@ -78,7 +82,7 @@ pub(super) async fn details(
     let last_page = total.div_ceil(per_page).max(1);
     let current_page = page.page.unwrap_or(1).clamp(1, last_page);
     let students = sqlx::query_as::<_, Student>(
-        "SELECT u.id, u.public_id, u.name FROM class_members cm JOIN users u ON u.id = cm.user_id
+        "SELECT u.id, u.public_id, u.name, u.email, u.avatar_url FROM class_members cm JOIN users u ON u.id = cm.user_id
          WHERE cm.class_id = ? AND cm.role = 'STUDENT' AND cm.status = 'ACTIVE'
          ORDER BY u.name, u.id LIMIT ? OFFSET ?",
     )
@@ -183,6 +187,8 @@ pub(super) async fn details(
             Row {
                 student_public_id: student.public_id,
                 student_name: student.name,
+                student_email: student.email,
+                student_avatar_url: student.avatar_url,
                 cells,
                 overall_average,
             }

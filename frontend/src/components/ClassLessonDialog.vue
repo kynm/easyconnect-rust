@@ -3,6 +3,9 @@ import { computed, ref } from 'vue'
 import DOMPurify from 'dompurify'
 import MarkdownIt from 'markdown-it'
 import { apiRequest } from '../services/api'
+import { uploadTeacherFiles, type TeacherUpload } from '../services/teacherUploads'
+
+interface Attachment { index: number; name: string; size?: number | null; preview: boolean; file_public_id: string | null; legacy_key: string | null }
 
 interface Lesson {
   public_id: string
@@ -10,9 +13,11 @@ interface Lesson {
   topic: string | null
   description: string | null
   teaching_date: string | null
+  teacher_name?: string | null
+  published_at?: string | null
   content: string
   video_url: string | null
-  attachments: { index: number; name: string; preview: boolean }[]
+  attachments: Attachment[]
   status: string
   can_edit: boolean
 }
@@ -27,6 +32,8 @@ const saving = ref(false)
 const editing = ref(false)
 const previewing = ref(false)
 const error = ref('')
+const uploads = ref<TeacherUpload[]>([])
+const removed = ref<Attachment[]>([])
 const markdown = new MarkdownIt({ html: false, linkify: true })
 const fields = 'min-h-[44px] w-full rounded-xl border border-slate-300 px-3 py-2 text-sm'
 const button = 'min-h-[44px] rounded-xl border border-slate-200 px-3 text-sm font-semibold'
@@ -59,6 +66,8 @@ const media = computed(() => {
 })
 
 function startCreate() {
+  uploads.value = []
+  removed.value = []
   lesson.value = undefined
   loading.value = false
   error.value = ''
@@ -68,7 +77,7 @@ function startCreate() {
   dialog.value?.showModal()
 }
 
-async function open(publicId: string) {
+async function open(publicId: string, editImmediately = false) {
   lesson.value = undefined
   error.value = ''
   loading.value = true
@@ -77,6 +86,7 @@ async function open(publicId: string) {
   dialog.value?.showModal()
   try {
     lesson.value = await apiRequest<Lesson>(`${props.endpoint}/lessons/${encodeURIComponent(publicId)}`, { cache: 'no-store' })
+    if (editImmediately && lesson.value?.can_edit) startEdit()
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Không thể mở bài giảng.'
   } finally {
@@ -84,15 +94,41 @@ async function open(publicId: string) {
   }
 }
 
+function formatSize(bytes?: number | null) {
+  if (!bytes) return ''
+  if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MiB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${bytes} B`
+}
+
 function startEdit() {
   const current = lesson.value
   if (!current?.can_edit) return
+  uploads.value = []
+  removed.value = []
   form.value = {
     title: current.title, topic: current.topic ?? '', description: current.description ?? '',
     teaching_date: current.teaching_date ?? today(), content: current.content, video_url: current.video_url ?? '',
     status: current.status === 'DRAFT' ? 'DRAFT' : 'PUBLISHED',
   }
   editing.value = true
+}
+
+function chooseFiles(event: Event) {
+  const input = event.target as HTMLInputElement
+  const incoming = [...(input.files ?? [])]
+  input.value = ''
+  if (incoming.some(file => file.size === 0 || file.size > 50 * 1024 * 1024) || uploads.value.length + incoming.length > 50) {
+    error.value = 'Mỗi tệp phải lớn hơn 0 và không vượt 50 MiB. Mỗi lần lưu thêm tối đa 50 tệp.'
+    return
+  }
+  error.value = ''
+  uploads.value.push(...incoming.map(file => ({ file })))
+}
+
+function attachmentUrl(file: Attachment, download = false) {
+  const target = file.file_public_id ? `files/${encodeURIComponent(file.file_public_id)}` : String(file.index)
+  return `${props.endpoint}/lessons/${lesson.value?.public_id}/attachments/${target}${download ? '?download=true' : ''}`
 }
 
 function insertFormat(before: string, after: string, placeholder: string) {
@@ -114,7 +150,12 @@ async function save() {
   const current = lesson.value
   const url = current ? `${props.endpoint}/lessons/${encodeURIComponent(current.public_id)}` : `${props.endpoint}/lessons`
   try {
-    await apiRequest(url, { method: current ? 'PATCH' : 'POST', body: JSON.stringify(form.value) })
+    const add_file_public_ids = await uploadTeacherFiles(uploads.value, 'LESSON')
+    await apiRequest(url, { method: current ? 'PATCH' : 'POST', body: JSON.stringify({
+      ...form.value, add_file_public_ids,
+      remove_file_public_ids: removed.value.flatMap(file => file.file_public_id ? [file.file_public_id] : []),
+      remove_legacy_keys: removed.value.flatMap(file => file.legacy_key && !file.file_public_id ? [file.legacy_key] : []),
+    }) })
     dialog.value?.close()
     emit('saved', form.value.status === 'DRAFT' ? 'Đã lưu bài giảng ở trạng thái nháp.' : 'Đã lưu bài giảng.')
   } catch (cause) {
@@ -159,6 +200,22 @@ defineExpose({ open, startCreate })
         <div v-if="previewing" class="lesson-markdown rounded-xl border bg-slate-50 p-3" aria-label="Xem trước bài giảng" v-html="rendered"></div>
       </div>
       <label class="space-y-1">Video / Link bài giảng <input v-model="form.video_url" type="url" :class="fields"></label>
+      <fieldset class="space-y-2 rounded-xl border p-3 sm:col-span-2">
+        <legend class="px-1 font-semibold">Tệp bài giảng</legend>
+        <label class="block">Thêm tệp đính kèm
+          <input type="file" multiple :disabled="saving" class="mt-1 min-h-[44px] w-full text-sm" @change="chooseFiles">
+        </label>
+        <ul class="space-y-1">
+          <li v-for="file in lesson?.attachments.filter(file => !removed.includes(file))" :key="file.index" class="flex flex-wrap items-center justify-between gap-2">
+            <span class="break-all">{{ file.name }}</span>
+            <button v-if="file.file_public_id || file.legacy_key" type="button" :class="button" :disabled="saving" @click="removed.push(file)">Gỡ liên kết tệp</button>
+          </li>
+          <li v-for="(entry, index) in uploads" :key="index" class="flex flex-wrap items-center justify-between gap-2">
+            <span class="break-all">{{ entry.file.name }}</span>
+            <button type="button" :class="button" :disabled="saving" @click="uploads.splice(index, 1)">Bỏ tệp mới</button>
+          </li>
+        </ul>
+      </fieldset>
       <label class="space-y-1">Trạng thái
         <select v-model="form.status" :class="fields"><option value="PUBLISHED">Xuất bản</option><option value="DRAFT">Bản nháp</option></select>
       </label>
@@ -169,8 +226,10 @@ defineExpose({ open, startCreate })
     </form>
     <div v-else-if="lesson" class="space-y-4">
       <dl class="flex flex-wrap gap-4 rounded-xl bg-slate-50 p-3 text-sm">
+        <div v-if="lesson.teacher_name"><dt class="font-semibold">Giáo viên</dt><dd>{{ lesson.teacher_name }}</dd></div>
         <div v-if="lesson.topic"><dt class="font-semibold">Chủ đề</dt><dd>{{ lesson.topic }}</dd></div>
         <div v-if="lesson.teaching_date"><dt class="font-semibold">Ngày dạy</dt><dd><time :datetime="lesson.teaching_date">{{ lesson.teaching_date.split('-').reverse().join('/') }}</time></dd></div>
+        <div v-if="lesson.published_at"><dt class="font-semibold">Ngày đăng</dt><dd><time :datetime="lesson.published_at">{{ new Date(lesson.published_at).toLocaleDateString('vi-VN') }}</time></dd></div>
         <div v-if="lesson.status === 'DRAFT'"><dt class="font-semibold">Trạng thái</dt><dd>Bản nháp</dd></div>
       </dl>
       <p v-if="lesson.description" class="whitespace-pre-wrap break-words text-sm text-slate-700">{{ lesson.description }}</p>
@@ -182,9 +241,9 @@ defineExpose({ open, startCreate })
       </section>
       <ul v-if="lesson.attachments.length" aria-label="Tệp bài giảng" class="space-y-1">
         <li v-for="file in lesson.attachments" :key="file.index" class="flex flex-wrap items-center gap-x-3 rounded-lg bg-slate-50 px-3">
-          <span class="min-w-0 break-all text-sm">{{ file.name }}</span>
-          <a v-if="file.preview" :href="`${endpoint}/lessons/${lesson.public_id}/attachments/${file.index}`" target="_blank" rel="noopener" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Xem online</a>
-          <a :href="`${endpoint}/lessons/${lesson.public_id}/attachments/${file.index}?download=true`" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Tải xuống</a>
+          <span class="min-w-0 break-all text-sm">{{ file.name }}<span v-if="file.size" class="ml-1 text-xs text-slate-500">({{ formatSize(file.size) }})</span></span>
+          <a v-if="file.preview" :href="attachmentUrl(file)" target="_blank" rel="noopener" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Xem online</a>
+          <a :href="attachmentUrl(file, true)" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-blue-700">Tải xuống</a>
         </li>
       </ul>
       <button v-if="lesson.can_edit" type="button" :class="button" @click="startEdit">Sửa bài giảng</button>

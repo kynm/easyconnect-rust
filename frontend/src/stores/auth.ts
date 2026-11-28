@@ -93,12 +93,16 @@ export const useAuthStore = defineStore('auth', () => {
     return res
   }
 
-  async function logout() {
-    await apiRequest('/api/v1/auth/logout', { method: 'POST' }).catch(() => {})
+  function clearSession() {
     user.value = null
     csrfToken.value = null
     workspaces.value = []
     unreadCount.value = 0
+  }
+
+  async function logout() {
+    await apiRequest('/api/v1/auth/logout', { method: 'POST' }).catch(() => {})
+    clearSession()
   }
 
   return {
@@ -114,6 +118,7 @@ export const useAuthStore = defineStore('auth', () => {
     switchRole,
     login,
     register,
+    clearSession,
     logout
   }
 })

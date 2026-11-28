@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 #[derive(Deserialize)]
 pub(super) struct PublishRequest {
     class_public_id: String,
+    open_at: Option<DateTime<Utc>>,
     due_at: Option<DateTime<Utc>>,
     #[serde(default = "enabled")]
     allow_late: bool,
@@ -26,6 +27,7 @@ pub(super) struct PublishRequest {
     assignment_scope: AssignmentScope,
     #[serde(default)]
     student_public_ids: Vec<String>,
+    status: Option<String>,
 }
 
 #[derive(Default, Deserialize, PartialEq)]
@@ -144,13 +146,19 @@ pub(super) async fn publish(
     }
 
     let class_id: u64 = sqlx::query_scalar(
-        "SELECT id FROM classes
-         WHERE public_id = ? AND owner_teacher_id = ? AND status = 'ACTIVE'
-           AND (workspace_id IS NULL OR workspace_id = ?) FOR UPDATE",
+        "SELECT c.id FROM classes c
+         WHERE c.public_id = ? AND c.status = 'ACTIVE'
+           AND (c.workspace_id IS NULL OR c.workspace_id = ?)
+           AND (c.owner_teacher_id = ? OR EXISTS (
+               SELECT 1 FROM class_members cm
+               WHERE cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE'
+                 AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
+           )) FOR UPDATE",
     )
     .bind(&payload.class_public_id)
-    .bind(auth.user_id)
     .bind(auth.active_workspace_id)
+    .bind(auth.user_id)
+    .bind(auth.user_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| {
@@ -161,11 +169,15 @@ pub(super) async fn publish(
         selected_students(&mut tx, class_id, selected, &payload.student_public_ids).await?;
 
     let scope = if selected { "selected" } else { "all" };
+    let pub_status = match payload.status.as_deref() {
+        Some("DRAFT") => "DRAFT",
+        _ => "PUBLISHED",
+    };
     sqlx::query(
         "INSERT INTO assignment_publications
              (public_id, assignment_id, class_id, open_at, due_at, allow_late, allow_resubmit,
               assignment_scope, status, created_at, updated_at)
-         VALUES (?, ?, ?, NOW(), ?, ?, ?, ?, 'PUBLISHED', NOW(), NOW()) AS incoming
+         VALUES (?, ?, ?, COALESCE(?, NOW()), ?, ?, ?, ?, ?, NOW(), NOW()) AS incoming
          ON DUPLICATE KEY UPDATE open_at = incoming.open_at, due_at = incoming.due_at,
              allow_late = incoming.allow_late, allow_resubmit = incoming.allow_resubmit,
              assignment_scope = incoming.assignment_scope, status = incoming.status, updated_at = NOW()",
@@ -173,10 +185,12 @@ pub(super) async fn publish(
     .bind(new_public_id())
     .bind(assignment_id)
     .bind(class_id)
+    .bind(payload.open_at)
     .bind(payload.due_at)
     .bind(payload.allow_late)
     .bind(payload.allow_resubmit)
     .bind(scope)
+    .bind(pub_status)
     .execute(&mut *tx)
     .await?;
 
@@ -283,7 +297,7 @@ pub(super) async fn list_student_assignments(
                 ap.open_at, ap.due_at, ap.allow_late, ap.allow_resubmit, ap.status,
                 s.status AS submission_status, s.public_id AS submission_public_id,
                 (s.draft_score IS NOT NULL OR s.score IS NOT NULL) AS resubmission_locked, s.content,
-                CASE WHEN a.type = 'ESSAY' THEN a.attachments END AS prompt_files,
+                a.attachments AS prompt_files,
                 CASE WHEN a.type = 'ESSAY' AND s.result_published_at IS NOT NULL THEN s.feedback_files END AS feedback_files,
                 CASE WHEN a.type != 'ESSAY' OR s.result_published_at IS NOT NULL THEN s.score END AS score,
                 CASE WHEN a.type != 'ESSAY' OR s.result_published_at IS NOT NULL THEN s.feedback END AS feedback,
@@ -328,6 +342,8 @@ struct ClassHomework {
     class_name: String,
     title: String,
     description: Option<String>,
+    #[serde(serialize_with = "super::essays::serialize_links")]
+    prompt_files: Option<sqlx::types::Json<Vec<super::essays::Attachment>>>,
     topic: Option<String>,
     max_score: Decimal,
     submission_type: String,
@@ -381,7 +397,7 @@ pub(super) async fn list_class_homework(
             GROUP BY aps.assignment_publication_id
          )
          SELECT ap.public_id, a.public_id AS assignment_public_id, c.name AS class_name,
-                a.title, a.description, a.topic, a.max_score, a.submission_type,
+                a.title, a.description, a.attachments AS prompt_files, a.topic, a.max_score, a.submission_type,
                 COALESCE(ap.assignment_scope, 'all') AS assignment_scope, ap.status, ap.open_at, ap.due_at,
                 ap.allow_late, ap.allow_resubmit, COALESCE(t.students, JSON_ARRAY()) AS assigned_student_ids,
                 (a.owner_teacher_id = ? AND (a.workspace_id IS NULL OR a.workspace_id <=> ?)) AS can_manage,
@@ -453,6 +469,10 @@ pub(super) struct HomeworkChange {
     assignment_scope: AssignmentScope,
     #[serde(default)]
     student_public_ids: Vec<String>,
+    #[serde(default)]
+    file_public_ids: Vec<String>,
+    #[serde(default)]
+    replace_prompt_files: bool,
 }
 
 pub(super) async fn update_homework(
@@ -500,7 +520,38 @@ pub(super) async fn update_homework(
     let selected = change.assignment_scope == AssignmentScope::Selected;
     let students =
         selected_students(&mut tx, class_id, selected, &change.student_public_ids).await?;
-    sqlx::query("UPDATE assignments SET title = ?, description = ?, topic = ?, max_score = ?, submission_type = ?, updated_at = NOW() WHERE id = ?")
+    if change.replace_prompt_files || !change.file_public_ids.is_empty() {
+        let files = super::essays::homework_files(&mut tx, &auth, change.file_public_ids).await?;
+        let mut saved = if change.replace_prompt_files {
+            Vec::new()
+        } else {
+            sqlx::query_scalar::<_, Option<sqlx::types::Json<Vec<serde_json::Value>>>>(
+                "SELECT attachments FROM assignments WHERE id = ?",
+            )
+            .bind(assignment)
+            .fetch_one(&mut *tx)
+            .await?
+            .map(|files| files.0)
+            .unwrap_or_default()
+        };
+        for file in files {
+            let file = serde_json::to_value(file)
+                .map_err(|_| AppError::Validation("Tệp đề bài không hợp lệ.".into()))?;
+            if !saved
+                .iter()
+                .any(|item| item["teacher_file_public_id"] == file["teacher_file_public_id"])
+            {
+                saved.push(file);
+            }
+        }
+        sqlx::query("UPDATE assignments SET attachments = ? WHERE id = ?")
+            .bind(sqlx::types::Json(saved))
+            .bind(assignment)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE assignments SET title = ?, description = ?, topic = ?, max_score = ?, submission_type = ?,
+                 updated_at = NOW() WHERE id = ?")
         .bind(title).bind(change.description.as_deref()).bind(change.topic.as_deref()).bind(change.max_score)
         .bind(&change.submission_type).bind(assignment).execute(&mut *tx).await?;
     let scope = if selected { "selected" } else { "all" };

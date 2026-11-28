@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { apiRequest } from '../services/api'
+import { uploadTeacherFiles, type TeacherUpload } from '../services/teacherUploads'
+
+interface PromptFile { index: number; name: string }
 
 export interface ClassHomework {
   public_id: string
@@ -8,6 +11,7 @@ export interface ClassHomework {
   class_name: string
   title: string
   description: string | null
+  prompt_files: PromptFile[]
   topic: string | null
   max_score: string
   submission_type: string
@@ -29,6 +33,7 @@ interface StudentHomework {
   public_id: string
   title: string
   description: string | null
+  prompt_files: PromptFile[]
   due_at: string | null
   assignment_type: string
   submission_status: string | null
@@ -46,6 +51,14 @@ const draft = ref<ClassHomework>()
 const saving = ref(false)
 const actionError = ref('')
 const notice = ref('')
+const uploads = ref<TeacherUpload[]>([])
+const replaceFiles = ref(false)
+const studentSearch = ref('')
+const filteredStudents = (list: { user_public_id: string; name: string }[]) => {
+  const q = studentSearch.value.trim().toLocaleLowerCase('vi')
+  return q ? list.filter(s => s.name.toLocaleLowerCase('vi').includes(q)) : list
+}
+const isOverdue = (dueAt: string | null) => Boolean(dueAt && Date.parse(dueAt) < Date.now())
 const dates = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' })
 const field = 'min-h-[44px] w-full rounded-xl border border-slate-300 px-3 py-2 text-sm'
 const button = 'min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm font-semibold disabled:opacity-50'
@@ -87,6 +100,8 @@ function inputDate(value: string | null) {
 }
 
 function openEditor(item: ClassHomework) {
+  uploads.value = []
+  replaceFiles.value = false
   current.value = item
   draft.value = {
     ...item, assigned_student_ids: [...item.assigned_student_ids],
@@ -111,6 +126,7 @@ async function changePublication(method: 'PATCH' | 'DELETE') {
   actionError.value = ''
   try {
     const fields = draft.value
+    const file_public_ids = method === 'PATCH' ? await uploadTeacherFiles(uploads.value, 'ASSIGNMENT') : []
     await apiRequest(`/api/v1/classes/${encodeURIComponent(props.classId)}/assignments/${encodeURIComponent(current.value.public_id)}`, {
       method,
       body: method === 'PATCH' && fields ? JSON.stringify({
@@ -125,6 +141,8 @@ async function changePublication(method: 'PATCH' | 'DELETE') {
         allow_resubmit: fields.allow_resubmit,
         assignment_scope: fields.assignment_scope,
         student_public_ids: fields.assigned_student_ids,
+        file_public_ids,
+        replace_prompt_files: replaceFiles.value,
       }) : undefined,
     })
     notice.value = method === 'PATCH' ? 'Đã cập nhật bài tập.' : 'Đã gỡ bài tập khỏi lớp.'
@@ -153,9 +171,26 @@ async function changePublication(method: 'PATCH' | 'DELETE') {
     <p v-else-if="!homework.length" class="text-sm text-slate-600">Chưa có bài tập được giao.</p>
     <ul v-else class="divide-y divide-slate-200">
       <li v-for="item in homework" :key="item.public_id" class="space-y-2 py-4">
-        <h3 class="break-words font-semibold text-slate-900">{{ item.title }}</h3>
-        <p class="text-sm text-slate-600">Hạn nộp {{ item.due_at ? dates.format(new Date(item.due_at)) : 'không giới hạn' }}</p>
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="break-words font-semibold text-slate-900">{{ item.title }}</h3>
+          <template v-if="'target_count' in item">
+            <span v-if="item.topic" class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">{{ item.topic }}</span>
+            <span class="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">{{ modes[aliases[item.submission_type] ?? item.submission_type] ?? item.submission_type }}</span>
+            <span class="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">Thang {{ Number(item.max_score) }}đ</span>
+            <span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">{{ item.assignment_scope === 'selected' ? `👥 ${item.target_count} học sinh` : 'Cả lớp' }}</span>
+            <span v-if="item.allow_resubmit" class="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Cho phép nộp lại</span>
+          </template>
+        </div>
+        <p class="text-sm" :class="isOverdue(item.due_at) ? 'font-semibold text-red-700' : 'text-slate-600'">
+          Hạn nộp {{ item.due_at ? dates.format(new Date(item.due_at)) : 'không giới hạn' }}
+          <span v-if="isOverdue(item.due_at)"> · Đã quá hạn</span>
+        </p>
         <p v-if="item.description" class="whitespace-pre-wrap break-words text-sm text-slate-700">{{ item.description }}</p>
+        <ul v-if="item.prompt_files.length" aria-label="Tệp đề bài" class="space-y-1 text-sm">
+          <li v-for="file in item.prompt_files" :key="file.index">
+            <a :href="`/api/v1/assignment-publications/${item.public_id}/files/${file.index}`" class="inline-flex min-h-[44px] items-center break-all font-semibold text-blue-700">{{ file.name }}</a>
+          </li>
+        </ul>
         <template v-if="'target_count' in item">
           <div class="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
             <span>Đã nộp {{ item.submitted_count }}/{{ item.target_count }}</span>
@@ -180,6 +215,18 @@ async function changePublication(method: 'PATCH' | 'DELETE') {
         <h3 id="homework-edit-title" class="font-bold sm:col-span-2">Sửa bài tập</h3>
         <label class="grid gap-1 text-sm sm:col-span-2">Tiêu đề <input v-model="draft.title" required minlength="3" maxlength="255" :class="field"></label>
         <label class="grid gap-1 text-sm sm:col-span-2">Nội dung và hướng dẫn <textarea v-model="draft.description" rows="4" maxlength="10000" :class="field" /></label>
+        <fieldset class="space-y-2 rounded-xl border border-slate-200 p-3 sm:col-span-2">
+          <legend class="px-1 text-sm font-semibold">Tệp đề bài</legend>
+          <ul v-if="draft.prompt_files.length && !replaceFiles" class="text-sm text-slate-700">
+            <li v-for="file in draft.prompt_files" :key="file.index" class="break-all">{{ file.name }}</li>
+          </ul>
+          <label v-if="draft.prompt_files.length" class="flex min-h-[44px] items-center gap-2 text-sm">
+            <input v-model="replaceFiles" type="checkbox" :disabled="saving"> Gỡ tệp hiện tại khi lưu
+          </label>
+          <label class="grid gap-1 text-sm">Thêm tệp đề bài
+            <input type="file" multiple :disabled="saving" :class="field" @change="uploads = Array.from(($event.target as HTMLInputElement).files ?? [], file => ({ file }))">
+          </label>
+        </fieldset>
         <label class="grid gap-1 text-sm">Chủ đề <input v-model="draft.topic" maxlength="255" :class="field"></label>
         <label class="grid gap-1 text-sm">Thang điểm <input v-model="draft.max_score" type="number" required min="1" max="100" step="0.01" :class="field"></label>
         <label class="grid gap-1 text-sm sm:col-span-2">Hình thức nộp
@@ -197,11 +244,18 @@ async function changePublication(method: 'PATCH' | 'DELETE') {
             <option value="selected">Chọn học sinh</option>
           </select>
         </label>
-        <fieldset v-if="draft.assignment_scope === 'selected'" class="max-h-36 overflow-y-auto rounded-xl border px-3 sm:col-span-2">
-          <legend class="px-1 text-sm font-semibold">Học sinh được giao</legend>
-          <label v-for="student in students" :key="student.user_public_id" class="flex min-h-[44px] items-center gap-2 text-sm">
-            <input v-model="draft.assigned_student_ids" :value="student.user_public_id" type="checkbox"> {{ student.name }}
-          </label>
+        <fieldset v-if="draft.assignment_scope === 'selected'" class="space-y-2 rounded-xl border p-3 sm:col-span-2">
+          <legend class="px-1 text-sm font-semibold">Học sinh được giao ({{ draft.assigned_student_ids.length }}/{{ students.length }})</legend>
+          <div class="flex flex-wrap items-center gap-2">
+            <input v-model="studentSearch" type="search" placeholder="Tìm học sinh..." class="min-h-[40px] flex-1 rounded-lg border px-2.5 text-sm" />
+            <button type="button" class="min-h-[40px] rounded-lg border px-2.5 text-xs font-semibold" @click="draft.assigned_student_ids = students.map(s => s.user_public_id)">Chọn tất cả</button>
+            <button type="button" class="min-h-[40px] rounded-lg border px-2.5 text-xs font-semibold" @click="draft.assigned_student_ids = []">Bỏ chọn</button>
+          </div>
+          <div class="max-h-36 overflow-y-auto">
+            <label v-for="student in filteredStudents(students)" :key="student.user_public_id" class="flex min-h-[44px] items-center gap-2 text-sm">
+              <input v-model="draft.assigned_student_ids" :value="student.user_public_id" type="checkbox"> {{ student.name }}
+            </label>
+          </div>
         </fieldset>
         <p v-if="actionError" role="alert" class="text-sm text-red-700 sm:col-span-2">{{ actionError }}</p>
         <div class="flex flex-wrap gap-2 sm:col-span-2">

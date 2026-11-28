@@ -139,9 +139,12 @@ async function copy() {
     <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
     <div v-if="url" class="flex flex-wrap items-center gap-4">
       <img v-if="qr" :src="qr" width="192" height="192" alt="Mã QR của liên kết mời lớp" class="max-w-full rounded-lg border">
-      <div class="min-w-0 flex-1 space-y-1">
+      <div class="min-w-0 flex-1 space-y-2">
         <p class="break-all text-sm text-slate-700">{{ url }}</p>
-        <button type="button" :class="button" @click="copy">Sao chép liên kết</button>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" :class="button" @click="copy">Sao chép liên kết</button>
+          <a v-if="qr" :href="qr" download="ma-qr-lop-hoc.png" :class="[button, 'inline-flex items-center']">Tải mã QR</a>
+        </div>
       </div>
     </div>
     <form v-else-if="invitation" class="flex flex-wrap items-end gap-2" @submit.prevent="restore">
