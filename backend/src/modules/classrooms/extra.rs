@@ -137,27 +137,6 @@ async fn remove_student(
     Ok(Json(ApiResponse::ok(json!({"removed": true}))))
 }
 
-async fn ensure_teacher_owns_or_staff(
-    db: &sqlx::MySqlPool,
-    user_id: u64,
-    public_id: &str,
-) -> AppResult<u64> {
-    if !is_valid_public_id(public_id) {
-        return Err(AppError::NotFound("Không tìm thấy lớp học.".to_string()));
-    }
-    sqlx::query_scalar::<_, u64>(
-        "SELECT c.id FROM classes c
-         LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
-         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL) LIMIT 1",
-    )
-    .bind(user_id)
-    .bind(public_id)
-    .bind(user_id)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(|| AppError::Forbidden("Bạn không có quyền quản lý lớp học này.".to_string()))
-}
-
 #[derive(Debug, Deserialize)]
 pub struct UpdateClassRequest {
     pub name: Option<String>,
@@ -176,11 +155,10 @@ pub async fn update_class(
     Path(public_id): Path<String>,
     Json(payload): Json<UpdateClassRequest>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+    let class_id = staff_class_in_workspace(&state, &auth, &public_id).await?;
 
     if let Some(ref n) = payload.name
-        && (n.trim().len() < 2 || n.trim().len() > 150)
+        && !(2..=150).contains(&n.trim().chars().count())
     {
         return Err(AppError::Validation(
             "Tên lớp phải từ 2 đến 150 ký tự.".to_string(),
@@ -592,8 +570,7 @@ pub async fn list_join_requests(
     auth: AuthContext,
     Path(public_id): Path<String>,
 ) -> AppResult<Json<ApiResponse<Vec<JoinRequestDto>>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &public_id).await?;
+    let class_id = staff_class_in_workspace(&state, &auth, &public_id).await?;
 
     let rows = sqlx::query_as::<_, JoinRequestDto>(
         "SELECT public_id, user_public_id, user_name, user_email, status, created_at FROM (
@@ -642,8 +619,7 @@ async fn review_join_request(
     req_pub: &str,
     approve: bool,
 ) -> AppResult<()> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, class_pub).await?;
+    let class_id = staff_class_in_workspace(state, auth, class_pub).await?;
     if !is_valid_public_id(req_pub) {
         return Err(AppError::NotFound(
             "Không tìm thấy yêu cầu tham gia.".into(),
@@ -1099,8 +1075,7 @@ pub async fn class_learning_summary(
     auth: AuthContext,
     Path(class_pub): Path<String>,
 ) -> AppResult<Json<ApiResponse<Value>>> {
-    auth.require_role("teacher")?;
-    let class_id = ensure_teacher_owns_or_staff(&state.db, auth.user_id, &class_pub).await?;
+    let class_id = staff_class_in_workspace(&state, &auth, &class_pub).await?;
 
     #[derive(Serialize, FromRow)]
     struct StudentScoreSummary {

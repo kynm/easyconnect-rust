@@ -149,7 +149,7 @@ try {
     title: 'EasyConnect', body: 'Bạn có thông báo mới.', tag: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
   })
   console.log('PASS Service Worker handles a synthetic Web Push without showing message details')
-  await teacher.goto(`${origin}/app?source=pwa`)
+  await teacher.goto(`${origin}/app?source=pwa`, { waitUntil: 'domcontentloaded' })
   await teacher.waitForFunction(() => location.pathname === '/login' &&
     Boolean(document.querySelector('form input[autocomplete="current-password"]')))
   console.log('PASS mobile student navigation and warm Service Worker /app redirect')
@@ -196,6 +196,19 @@ try {
 
   const teacherClass = `/teacher/classes/${classroom.public_id}`
   await teacher.goto(`${origin}${teacherClass}`)
+  const scheduleDialog = 'dialog[aria-labelledby="class-schedule-title"]'
+  await clickCentered(teacher, '::-p-aria(Lịch học)')
+  await clickCentered(teacher, `${scheduleDialog} ::-p-aria(Sửa lịch hằng tuần)`)
+  await clickCentered(teacher, `${scheduleDialog} ::-p-aria(Thêm buổi học)`)
+  await teacher.locator(`${scheduleDialog} ::-p-aria(Phòng học)`).fill('Phòng học Edge')
+  await clickCentered(teacher, `${scheduleDialog} ::-p-aria(Lưu lịch học)`)
+  await teacher.waitForFunction(selector => document.querySelector(selector)?.innerText.includes('Đã cập nhật lịch học.'), {}, scheduleDialog)
+  await clickCentered(teacher, `${scheduleDialog} ::-p-aria(Đóng)`)
+  await clickCentered(student, '::-p-aria(Lịch học)')
+  await student.waitForFunction(selector => document.querySelector(selector)?.innerText.includes('Phòng học Edge'), {}, scheduleDialog)
+  assert.equal(await student.$(`${scheduleDialog} ::-p-aria(Sửa lịch hằng tuần)`), null)
+  await clickCentered(student, `${scheduleDialog} ::-p-aria(Đóng)`)
+  console.log('PASS teacher edits the weekly schedule and student opens the saved schedule')
   const feed = `/api/v1/classes/${classroom.public_id}/feed`
   await teacher.locator('textarea[aria-label="Nội dung bảng tin"]').fill('Thông báo thử nghiệm bảng tin')
   const post = await submitForm(teacher, feed, 'button ::-p-text(Đăng bài)')
@@ -269,6 +282,8 @@ try {
   await teacher.waitForFunction(() => document.body.innerText.includes('Đã đánh dấu hoàn thành.'))
   await clickCentered(teacher, '::-p-aria(Thêm mục học)')
   await teacher.locator('#roadmap-item-title').fill('Giải bài mẫu')
+  await teacher.locator('::-p-aria(Loại nội dung)').fill('URL')
+  await teacher.locator('::-p-aria(Đường dẫn liên kết)').fill('https://example.org/on-tap')
   await clickCentered(teacher, '::-p-aria(Lưu và giao mục)')
   await clickCentered(teacher, '::-p-aria(Đánh giá học sinh)')
   await clickCentered(teacher, 'button ::-p-text(Sửa đánh giá)')
@@ -290,6 +305,7 @@ try {
   await student.waitForFunction(() => document.body.innerText.includes('Đã hoàn thành bài mẫu.') &&
     document.body.innerText.includes('1/1 mục đạt yêu cầu') &&
     document.body.innerText.includes('Giai đoạn ôn tập đã sửa'))
+  assert.equal(await student.$eval('a[href="https://example.org/on-tap"]', link => link.textContent.trim()), 'Mở tài liệu liên kết')
   await clickCentered(teacher, '::-p-aria(Sửa mục học)')
   await teacher.locator('::-p-aria(Tên mục học)').fill('Giải bài mẫu đã sửa')
   await clickCentered(teacher, '::-p-aria(Lưu mục học)')
@@ -597,7 +613,7 @@ try {
   assert.deepEqual(materials.resources.map(item => item.public_id), [resource.public_id])
   const pendingTitle = 'Bài tập QA chưa nộp'
   const pendingHomework = await browserJson(teacher, '/api/v1/assignments', { title: pendingTitle, submission_type: 'TEXT' })
-  await browserJson(teacher, `/api/v1/assignments/${pendingHomework.public_id}/publications`, { class_public_id: classroom.public_id })
+  const pendingPublication = await browserJson(teacher, `/api/v1/assignments/${pendingHomework.public_id}/publications`, { class_public_id: classroom.public_id })
   const assignments = await browserJson(student, '/api/v1/learning/assignments')
   assert.equal(assignments.length, 3)
 
@@ -649,6 +665,48 @@ try {
   const updatedMaterials = await browserJson(student, classApi + '/materials')
   assert.ok(updatedMaterials.resources.some(item => item.title === 'Tài liệu tải trực tiếp'))
   console.log('PASS teacher uploads a PDF from the class menu and student can list it')
+  await clickCentered(teacher, '::-p-aria(Sửa Tài liệu tải trực tiếp)')
+  await teacher.locator('dialog[open] ::-p-aria(Tiêu đề)').fill('Tài liệu đã đổi tên')
+  await teacher.locator('dialog[open] ::-p-aria(Chủ đề)').fill('Ôn tập')
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Lưu tài liệu)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã cập nhật tài liệu.'))
+  assert.ok((await browserJson(student, classApi + '/materials')).resources.some(item =>
+    item.title === 'Tài liệu đã đổi tên' && item.topic === 'Ôn tập' && item.can_edit === false))
+  console.log('PASS teacher updates material metadata and student reads the published fields')
+  await clickCentered(teacher, '#class-section-assignments')
+  const homeworkRow = `li:has(a[href*="${pendingPublication.public_id}"])`
+  await clickCentered(teacher, `${homeworkRow} ::-p-aria(Sửa bài tập)`)
+  await teacher.locator('dialog[open] ::-p-aria(Tiêu đề)').fill('Bài tập QA sửa tại lớp')
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Lưu bài tập)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã cập nhật bài tập.'))
+  assert.ok((await browserJson(student, '/api/v1/learning/assignments')).some(item => item.title === 'Bài tập QA sửa tại lớp'))
+  await clickCentered(teacher, `${homeworkRow} ::-p-aria(Gỡ bài tập)`)
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Xác nhận gỡ bài tập)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã gỡ bài tập khỏi lớp.'))
+  assert.ok(!(await browserJson(student, '/api/v1/learning/assignments')).some(item => item.public_id === pendingPublication.public_id))
+  assert.ok((await browserJson(teacher, '/api/v1/assignments')).some(item => item.public_id === pendingHomework.public_id))
+  console.log('PASS edit and detach homework in its class while retaining the assignment in the library')
+  const quickBank = await browserJson(teacher, '/api/v1/question-banks', { name: 'Bộ đề nhanh Edge' })
+  await browserJson(teacher, '/api/v1/questions', {
+    bank_public_id: quickBank.public_id, content: 'Số nào là số chẵn?', question_type: 'SINGLE_CHOICE',
+    options: [{ content: 'Hai', is_correct: true }, { content: 'Ba', is_correct: false }],
+  })
+  await clickCentered(teacher, '#class-section-quizzes')
+  await clickCentered(teacher, '::-p-aria(Kiểm tra nhanh)')
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Bỏ ngân hàng)')
+  await teacher.select('dialog[open] select', quickBank.public_id)
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Thêm ngân hàng)')
+  await teacher.locator('dialog[open] ::-p-aria(Tiêu đề)').fill('Bài kiểm tra nhanh Edge')
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Tiếp tục)')
+  await clickCentered(teacher, 'dialog[open] ::-p-aria(Xem trước đề)')
+  await teacher.waitForFunction(() => document.querySelector('dialog[open]')?.innerText.includes('Số nào là số chẵn?'))
+  const quickQuiz = await submitForm(teacher, `${classApi}/quick-quizzes`, 'dialog[open] ::-p-aria(Giao kiểm tra nhanh)')
+  await teacher.waitForFunction(() => document.body.innerText.includes('Đã giao bài kiểm tra nhanh.'))
+  const quickAttempt = await browserJson(student, `/api/v1/attempts/start/${quickQuiz.assignment_public_id}`, {})
+  assert.equal(quickAttempt.questions.length, 1)
+  assert.equal(quickAttempt.questions[0].content, 'Số nào là số chẵn?')
+  assert.ok(quickAttempt.questions[0].options.every(option => !Object.hasOwn(option, 'is_correct')))
+  console.log('PASS three-step Quick Quiz preview, publication and student snapshot')
   assert.deepEqual(failures, [])
 } finally {
   await browser.close()

@@ -2,6 +2,7 @@ use super::{phases::lock_staff_class, require_class_staff};
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
+use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::extract::{Path, State};
 use axum::routing::{get, patch, post};
@@ -9,6 +10,7 @@ use axum::{Json, Router};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::{FromRow, MySql, MySqlConnection, QueryBuilder};
 use std::collections::HashSet;
 
@@ -16,12 +18,16 @@ pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/classes/{class}/roadmap/sub-items", get(list_items))
         .route(
+            "/api/v1/classes/{class}/roadmap/link-options",
+            get(link_options),
+        )
+        .route(
             "/api/v1/classes/{class}/roadmap/phases/{phase}/sub-items",
             post(create_item),
         )
         .route(
             "/api/v1/classes/{class}/roadmap/sub-items/{item}",
-            patch(update_item),
+            patch(update_item).delete(remove_item),
         )
         .route(
             "/api/v1/classes/{class}/roadmap/sub-items/{item}/duplicate",
@@ -48,6 +54,9 @@ struct Item {
     my_status: Option<String>,
     my_score: Option<Decimal>,
     my_feedback: Option<String>,
+    link_kind: Option<String>,
+    link_public_id: Option<String>,
+    link_url: Option<String>,
 }
 
 async fn list_items(
@@ -73,20 +82,36 @@ async fn list_items(
     .fetch_optional(&state.db).await?.flatten();
     let role =
         role.ok_or_else(|| AppError::Forbidden("Bạn không có quyền xem lộ trình lớp này.".into()))?;
-    let rows = sqlx::query_as::<_, Item>(
+    let mut rows = sqlx::query_as::<_, Item>(
         "SELECT i.public_id, p.public_id AS phase_public_id, i.title, i.description, i.expected_completion_date,
                 (i.is_active <> 0) AS is_active,
-                e.status AS my_status, e.score AS my_score, e.feedback AS my_feedback
+                e.status AS my_status, e.score AS my_score, e.feedback AS my_feedback,
+                i.link_type AS link_kind, COALESCE(l.public_id, r.public_id, ap.public_id, qa.public_id) AS link_public_id,
+                CASE WHEN i.link_type = 'URL' THEN i.link_url END AS link_url
          FROM classes c JOIN class_roadmap_sub_items i ON i.class_id = c.id
          JOIN class_roadmaps p ON p.id = i.roadmap_id AND p.class_id = c.id
          LEFT JOIN roadmap_sub_item_students s ON s.class_id = c.id AND s.sub_item_id = i.id AND s.student_id = ?
          LEFT JOIN roadmap_sub_item_evaluations e ON e.class_id = c.id AND e.sub_item_id = i.id
               AND e.student_id = s.student_id AND e.is_published = 1
+         LEFT JOIN class_lesson_publications lp ON i.link_type = 'LESSON' AND lp.class_id = c.id AND lp.id = i.link_id
+         LEFT JOIN lessons l ON l.id = lp.lesson_id AND l.deleted_at IS NULL
+         LEFT JOIN class_resource_publications rp ON i.link_type = 'RESOURCE' AND rp.class_id = c.id AND rp.id = i.link_id
+         LEFT JOIN resources r ON r.id = rp.resource_id AND r.deleted_at IS NULL
+         LEFT JOIN assignment_publications ap ON i.link_type = 'ASSIGNMENT' AND ap.class_id = c.id AND ap.id = i.link_id
+         LEFT JOIN quiz_assignments qa ON i.link_type = 'QUIZ' AND qa.class_id = c.id AND qa.id = i.link_id
          WHERE c.public_id = ? AND (? = 'STAFF' OR (i.is_active = 1 AND s.id IS NOT NULL))
          ORDER BY p.sort_order, i.sort_order, i.id",
     )
-    .bind(auth.user_id).bind(&class).bind(role)
+    .bind(auth.user_id).bind(&class).bind(&role)
     .fetch_all(&state.db).await?;
+    for row in &mut rows {
+        if row.link_kind.as_deref() == Some("URL") {
+            row.link_url = row.link_url.as_deref().and_then(safe_url);
+        }
+        if role != "STAFF" {
+            row.link_public_id = None;
+        }
+    }
     Ok(Json(ApiResponse::ok(rows)))
 }
 
@@ -96,6 +121,115 @@ struct CreateItem {
     description: Option<String>,
     expected_completion_date: Option<NaiveDate>,
     student_public_ids: Option<Vec<String>>,
+    link: Option<LinkInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+enum LinkInput {
+    None,
+    Lesson { public_id: String },
+    Resource { public_id: String },
+    Assignment { public_id: String },
+    Quiz { public_id: String },
+    Url { url: String },
+}
+
+#[derive(Default)]
+struct StoredLink {
+    kind: Option<&'static str>,
+    id: Option<u64>,
+    public_id: Option<String>,
+    url: Option<String>,
+}
+
+fn safe_url(value: &str) -> Option<String> {
+    if value.chars().count() > 500 || value.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(value.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    (parsed.as_str().len() <= 500).then(|| parsed.to_string())
+}
+
+async fn resolve_link(
+    conn: &mut MySqlConnection,
+    class: u64,
+    input: LinkInput,
+) -> AppResult<StoredLink> {
+    let (kind, id, query) = match input {
+        LinkInput::None => return Ok(StoredLink::default()),
+        LinkInput::Url { url } => return safe_url(&url).map(|url| StoredLink {
+            kind: Some("URL"), url: Some(url), ..StoredLink::default()
+        }).ok_or_else(|| AppError::Validation("Đường dẫn phải là URL HTTP hoặc HTTPS hợp lệ.".into())),
+        LinkInput::Lesson { public_id } => ("LESSON", public_id,
+            "SELECT p.id FROM class_lesson_publications p JOIN lessons a ON a.id = p.lesson_id AND a.deleted_at IS NULL
+             WHERE p.class_id = ? AND a.public_id = ? FOR SHARE"),
+        LinkInput::Resource { public_id } => ("RESOURCE", public_id,
+            "SELECT p.id FROM class_resource_publications p JOIN resources a ON a.id = p.resource_id AND a.deleted_at IS NULL
+             WHERE p.class_id = ? AND a.public_id = ? FOR SHARE"),
+        LinkInput::Assignment { public_id } => ("ASSIGNMENT", public_id,
+            "SELECT id FROM assignment_publications WHERE class_id = ? AND public_id = ? FOR SHARE"),
+        LinkInput::Quiz { public_id } => ("QUIZ", public_id,
+            "SELECT id FROM quiz_assignments WHERE class_id = ? AND public_id = ? FOR SHARE"),
+    };
+    let invalid = || AppError::Validation("Chọn nội dung đã được thêm vào lớp học này.".into());
+    if !is_valid_public_id(&id) {
+        return Err(invalid());
+    }
+    let stored = sqlx::query_scalar(query)
+        .bind(class)
+        .bind(&id)
+        .fetch_optional(conn)
+        .await?
+        .ok_or_else(invalid)?;
+    Ok(StoredLink {
+        kind: Some(kind),
+        id: Some(stored),
+        public_id: Some(id),
+        url: None,
+    })
+}
+
+#[derive(Serialize, FromRow)]
+struct LinkOption {
+    kind: String,
+    public_id: String,
+    title: String,
+}
+
+async fn link_options(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(class): Path<String>,
+) -> AppResult<impl axum::response::IntoResponse> {
+    auth.require_role("teacher")?;
+    let class = require_class_staff(&state, &auth, &class).await?;
+    let options = sqlx::query_as::<_, LinkOption>(
+        "SELECT 'LESSON' AS kind, l.public_id, l.title FROM class_lesson_publications p
+           JOIN lessons l ON l.id = p.lesson_id AND l.deleted_at IS NULL WHERE p.class_id = ?
+         UNION ALL SELECT 'RESOURCE', r.public_id, r.title FROM class_resource_publications p
+           JOIN resources r ON r.id = p.resource_id AND r.deleted_at IS NULL WHERE p.class_id = ?
+         UNION ALL SELECT 'ASSIGNMENT', p.public_id, a.title FROM assignment_publications p
+           JOIN assignments a ON a.id = p.assignment_id WHERE p.class_id = ?
+         UNION ALL SELECT 'QUIZ', p.public_id, q.title FROM quiz_assignments p
+           JOIN quizzes q ON q.id = p.quiz_id WHERE p.class_id = ? ORDER BY kind, title, public_id",
+    )
+    .bind(class)
+    .bind(class)
+    .bind(class)
+    .bind(class)
+    .fetch_all(&state.db)
+    .await?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(ApiResponse::ok(options)),
+    ))
 }
 
 async fn create_item(
@@ -172,11 +306,16 @@ async fn create_item(
         .checked_add(1)
         .ok_or_else(|| AppError::Conflict("Không thể thêm mục vào giai đoạn này.".into()))?;
     let public_id = new_public_id();
+    let link = match payload.link {
+        Some(link) => resolve_link(&mut tx, class_id, link).await?,
+        None => StoredLink::default(),
+    };
     let item_id = sqlx::query(
-        "INSERT INTO class_roadmap_sub_items (public_id, class_id, roadmap_id, title, description, expected_completion_date, sort_order, is_active, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, NOW(), NOW())",
+        "INSERT INTO class_roadmap_sub_items (public_id, class_id, roadmap_id, title, description, expected_completion_date,
+          sort_order, is_active, link_type, link_id, link_url, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, NOW(), NOW())",
     ).bind(&public_id).bind(class_id).bind(phase_id).bind(title).bind(description)
-        .bind(payload.expected_completion_date).bind(order).bind(auth.user_id)
+        .bind(payload.expected_completion_date).bind(order).bind(link.kind).bind(link.id).bind(&link.url).bind(auth.user_id)
         .execute(&mut *tx).await?.last_insert_id();
     if !roster.is_empty() {
         let mut query = sqlx::QueryBuilder::new(
@@ -205,6 +344,9 @@ async fn create_item(
         my_status: None,
         my_score: None,
         my_feedback: None,
+        link_kind: link.kind.map(str::to_owned),
+        link_public_id: link.public_id,
+        link_url: link.url,
     })))
 }
 
@@ -215,6 +357,7 @@ struct UpdateItem {
     expected_completion_date: Option<NaiveDate>,
     is_active: bool,
     student_public_ids: Option<Vec<String>>,
+    link: Option<LinkInput>,
 }
 
 async fn item_key(conn: &mut MySqlConnection, class_id: u64, item: &str) -> AppResult<(u64, u64)> {
@@ -224,6 +367,45 @@ async fn item_key(conn: &mut MySqlConnection, class_id: u64, item: &str) -> AppR
     }
     sqlx::query_as("SELECT id, roadmap_id FROM class_roadmap_sub_items WHERE class_id = ? AND public_id = ? FOR UPDATE")
         .bind(class_id).bind(item).fetch_optional(conn).await?.ok_or_else(not_found)
+}
+
+async fn remove_item(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, item)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<()>>> {
+    let mut tx = state.db.begin().await?;
+    let class_id = lock_staff_class(&mut tx, &auth, &class).await?;
+    let (id, phase) = item_key(&mut tx, class_id, &item).await?;
+    sqlx::query("DELETE FROM class_roadmap_sub_items WHERE id = ? AND class_id = ?")
+        .bind(id)
+        .bind(class_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE class_roadmap_sub_items i JOIN (
+            SELECT id, ROW_NUMBER() OVER (ORDER BY sort_order, id) AS position
+            FROM class_roadmap_sub_items WHERE class_id = ? AND roadmap_id = ?
+         ) ordered ON ordered.id = i.id SET i.sort_order = ordered.position WHERE i.class_id = ?",
+    )
+    .bind(class_id)
+    .bind(phase)
+    .bind(class_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "CLASS_ROADMAP_ITEM_DELETE",
+        Some("class"),
+        Some(class_id),
+        json!({"item_public_id":item}),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(())))
 }
 
 async fn update_item(
@@ -258,6 +440,11 @@ async fn update_item(
     )
     .bind(title).bind(description).bind(payload.expected_completion_date).bind(payload.is_active)
     .bind(item_id).execute(&mut *tx).await?;
+    if let Some(link) = payload.link {
+        let saved = resolve_link(&mut tx, class_id, link).await?;
+        sqlx::query("UPDATE class_roadmap_sub_items SET link_type = ?, link_id = ?, link_url = ? WHERE id = ?")
+            .bind(saved.kind).bind(saved.id).bind(saved.url).bind(item_id).execute(&mut *tx).await?;
+    }
     if let Some(ids) = payload.student_public_ids {
         sync_roster(&mut tx, class_id, item_id, auth.user_id, ids).await?;
     }

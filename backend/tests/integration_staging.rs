@@ -800,6 +800,31 @@ async fn auth_classroom_idor_and_logout_lifecycle() {
     assert_eq!(rows[0]["public_id"], publication_id);
     assert_eq!(rows[0]["target_count"], 1);
     assert_eq!(rows[0]["submitted_count"], 0);
+    assert_eq!(rows[0]["assigned_student_ids"], json!([assigned_student]));
+    let update_path = format!("{class_assignments}/{publication_id}");
+    let publication_update = json!({
+        "title": "Bài tập đã sửa", "description": "Mô tả đã sửa", "max_score": "10",
+        "submission_type": "TEXT", "allow_late": true, "allow_resubmit": false,
+        "assignment_scope": "selected", "student_public_ids": [assigned_student]
+    });
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &update_path,
+        &student_cookie,
+        publication_update.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &update_path,
+        &teacher_cookie,
+        publication_update,
+        StatusCode::OK,
+    )
+    .await;
     assignment_request(
         &app,
         Method::GET,
@@ -1793,6 +1818,49 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     assert_eq!(res.status(), StatusCode::OK);
 
     let roadmap = format!("/api/v1/classes/{class_pub}/roadmap");
+    let schedules = format!("/api/v1/classes/{class_pub}/schedules");
+    let monday = json!({"day_of_week":2,"start_time":"08:00","end_time":"09:30","room":"P.01"});
+    let schedule = json!({"schedules":[monday.clone()]});
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &schedules,
+        &student_cookie,
+        schedule.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let saved = assignment_request(
+        &app,
+        Method::PATCH,
+        &schedules,
+        &teacher_cookie,
+        schedule,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(saved[0]["start_time"], "08:00");
+    assignment_request(
+        &app,
+        Method::PATCH,
+        &schedules,
+        &teacher_cookie,
+        json!({
+            "schedules":[monday,{"day_of_week":2,"start_time":"09:00","end_time":"11:00"}]
+        }),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let student_schedule = assignment_request(
+        &app,
+        Method::GET,
+        &schedules,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(student_schedule, saved);
     let phase = assignment_request(
         &app,
         Method::POST,
@@ -1804,6 +1872,39 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     .await;
     let phase_id = phase["public_id"].as_str().unwrap();
     let create_item = format!("{roadmap}/phases/{phase_id}/sub-items");
+    let link_path = format!("{roadmap}/link-options");
+    assignment_request(
+        &app,
+        Method::GET,
+        &link_path,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::GET,
+        &link_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    for link in [
+        json!({"kind":"URL", "url":"javascript:alert(1)"}),
+        json!({"kind":"QUIZ", "public_id":new_public_id()}),
+    ] {
+        assignment_request(
+            &app,
+            Method::POST,
+            &create_item,
+            &teacher_cookie,
+            json!({"title":"Mục học có liên kết","link":link}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
     let phase_path = format!("{roadmap}/{phase_id}");
     let phase_fields = json!({
         "title":"Giai đoạn đã cập nhật", "expected_completion_date":"2027-01-15", "note":"Ôn tập"
@@ -2713,6 +2814,185 @@ async fn full_exam_lifecycle_score_adjust_roadmap_and_seo() {
     .await;
     assert_eq!(review["final_score"], "4.50");
     assert_eq!(review["questions"][1]["teacher_comment"], "Có lập luận.");
+
+    let quick_base = format!("/api/v1/classes/{class_pub}/quick-quizzes");
+    let bank_one = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/question-banks",
+        &teacher_cookie,
+        json!({"name":"Bộ đoạn đọc kiểm tra nhanh"}),
+        StatusCode::OK,
+    )
+    .await;
+    let bank_two = assignment_request(
+        &app,
+        Method::POST,
+        "/api/v1/question-banks",
+        &teacher_cookie,
+        json!({"name":"Bộ câu lẻ kiểm tra nhanh"}),
+        StatusCode::OK,
+    )
+    .await;
+    let passage = assignment_request(&app, Method::POST, "/api/v1/question-groups", &teacher_cookie,
+        json!({"title":"Đoạn văn kiểm tra nhanh", "group_type":"PASSAGE", "content":"Đọc văn bản rồi trả lời hai câu hỏi."}),
+        StatusCode::OK).await;
+    let mut grouped = Vec::new();
+    for (bank, group, prefix) in [
+        (&bank_one, &passage["public_id"], "Câu nhóm"),
+        (&bank_two, &Value::Null, "Câu lẻ"),
+    ] {
+        for number in 1..=2 {
+            let created = assignment_request(&app, Method::POST, "/api/v1/questions", &teacher_cookie, json!({
+                "question_type":"SINGLE_CHOICE", "content": format!("{prefix} {number}"),
+                "bank_public_id": bank["public_id"], "group_public_id": group,
+                "options": [{"content":"Đúng", "is_correct":true}, {"content":"Sai", "is_correct":false}]
+            }), StatusCode::OK).await;
+            if !group.is_null() {
+                grouped.push(created);
+            }
+        }
+    }
+    let open_at = chrono::Utc::now() - chrono::Duration::minutes(2);
+    let close_at = chrono::Utc::now() + chrono::Duration::minutes(50);
+    let mut rules = json!({"title":"Kiểm tra nhanh tích hợp", "open_at":open_at,"close_at":close_at,
+        "duration_minutes":15,"attempt_limit":2,"shuffle_questions":false,"shuffle_options":false,"retake_mode":"KEEP_QUESTIONS",
+        "rules":[{"bank_public_id":bank_one["public_id"],"count":1},{"bank_public_id":bank_two["public_id"],"count":1}]});
+    let preview_path = format!("{quick_base}/preview");
+    assignment_request(
+        &app,
+        Method::POST,
+        &preview_path,
+        &teacher_cookie,
+        rules.clone(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    rules["rules"][0]["count"] = json!(2);
+    assignment_request(
+        &app,
+        Method::POST,
+        &preview_path,
+        &student_cookie,
+        rules.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let preview = assignment_request(
+        &app,
+        Method::POST,
+        &preview_path,
+        &teacher_cookie,
+        rules.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(preview.as_array().unwrap().len(), 3);
+    assert_eq!(preview[0]["options"][0]["is_correct"], true);
+    let quick = assignment_request(
+        &app,
+        Method::POST,
+        &quick_base,
+        &teacher_cookie,
+        rules,
+        StatusCode::OK,
+    )
+    .await;
+    let quick_start = format!(
+        "/api/v1/attempts/start/{}",
+        quick["assignment_public_id"].as_str().unwrap()
+    );
+    let first = assignment_request(
+        &app,
+        Method::POST,
+        &quick_start,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let first_questions = first["questions"].as_array().unwrap();
+    assert_eq!(first_questions.len(), 3);
+    assert_eq!(first_questions[0]["content"], "Câu nhóm 1");
+    assert_eq!(first_questions[1]["content"], "Câu nhóm 2");
+    assert_eq!(first_questions[0]["group"], first_questions[1]["group"]);
+    assert_eq!(first_questions[0]["score"], "3.33");
+    assert!(first_questions[0]["options"][0].get("is_correct").is_none());
+    let first_id = first["attempt_public_id"].as_str().unwrap();
+    let submitted = assignment_request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/attempts/{first_id}/submit"),
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(submitted["final_score"].is_null());
+    let second_attempt = assignment_request(
+        &app,
+        Method::POST,
+        &quick_start,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(second_attempt["attempt_number"], 2);
+    assert_eq!(
+        second_attempt["questions"][2]["content"],
+        first_questions[2]["content"]
+    );
+    let protected = grouped[0]["public_id"].as_str().unwrap();
+    assignment_request(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/questions/{protected}"),
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::DELETE,
+        &duplicate_path,
+        &student_cookie,
+        Value::Null,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assignment_request(
+        &app,
+        Method::DELETE,
+        &duplicate_path,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let extra_phase = format!("{roadmap}/{}", second["public_id"].as_str().unwrap());
+    assignment_request(
+        &app,
+        Method::DELETE,
+        &extra_phase,
+        &teacher_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let remaining = assignment_request(
+        &app,
+        Method::GET,
+        &roadmap,
+        &student_cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_eq!(remaining[0]["sort_order"], 1);
+
     let removal = format!("/api/v1/classes/{class_pub}/students/{assigned_student}/remove");
     assignment_request(
         &app,

@@ -8,9 +8,14 @@ export interface ClassHomework {
   class_name: string
   title: string
   description: string | null
+  topic: string | null
   max_score: string
   submission_type: string
+  open_at: string | null
   due_at: string | null
+  allow_late: boolean
+  allow_resubmit: boolean
+  assigned_student_ids: string[]
   assignment_scope: 'all' | 'selected'
   status: string
   can_manage: boolean
@@ -29,12 +34,23 @@ interface StudentHomework {
   submission_status: string | null
 }
 
-const props = defineProps<{ classId: string; teacher: boolean }>()
+const props = defineProps<{ classId: string; teacher: boolean; visible: boolean; students: { user_public_id: string; name: string }[] }>()
 const emit = defineEmits<{ count: [value: number] }>()
 const homework = ref<(ClassHomework | StudentHomework)[]>([])
 const loading = ref(true)
 const error = ref('')
+const dialog = ref<HTMLDialogElement>()
+const removal = ref<HTMLDialogElement>()
+const current = ref<ClassHomework>()
+const draft = ref<ClassHomework>()
+const saving = ref(false)
+const actionError = ref('')
+const notice = ref('')
 const dates = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' })
+const field = 'min-h-[44px] w-full rounded-xl border border-slate-300 px-3 py-2 text-sm'
+const button = 'min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm font-semibold disabled:opacity-50'
+const modes: Record<string, string> = { TEXT: 'Soạn văn bản', FILE: 'Nộp tệp', BOTH: 'Văn bản hoặc tệp' }
+const aliases: Record<string, string> = { ONLINE_TEXT: 'TEXT', FILE_UPLOAD: 'FILE', ALL: 'BOTH' }
 
 async function load() {
   loading.value = true
@@ -54,12 +70,72 @@ async function load() {
 }
 
 watch(() => [props.classId, props.teacher], load, { immediate: true })
+watch(() => props.visible, visible => { if (visible && !loading.value) void load() })
 
 function status(item: StudentHomework) {
   if (item.submission_status === 'GRADED') return 'Đã chấm'
   if (item.submission_status === 'LATE') return 'Nộp muộn'
   if (item.submission_status) return 'Đã nộp'
   return item.due_at && new Date(item.due_at).getTime() < Date.now() ? 'Chưa nộp · Đã quá hạn' : 'Chưa nộp'
+}
+
+function inputDate(value: string | null) {
+  if (!value) return ''
+  const date = new Date(value)
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset())
+  return date.toISOString().slice(0, 16)
+}
+
+function openEditor(item: ClassHomework) {
+  current.value = item
+  draft.value = {
+    ...item, assigned_student_ids: [...item.assigned_student_ids],
+    open_at: inputDate(item.open_at), due_at: inputDate(item.due_at),
+    submission_type: aliases[item.submission_type] ?? item.submission_type,
+  }
+  notice.value = ''
+  actionError.value = ''
+  dialog.value?.showModal()
+}
+
+function confirmRemoval(item: ClassHomework) {
+  current.value = item
+  notice.value = ''
+  actionError.value = ''
+  removal.value?.showModal()
+}
+
+async function changePublication(method: 'PATCH' | 'DELETE') {
+  if (!current.value || saving.value) return
+  saving.value = true
+  actionError.value = ''
+  try {
+    const fields = draft.value
+    await apiRequest(`/api/v1/classes/${encodeURIComponent(props.classId)}/assignments/${encodeURIComponent(current.value.public_id)}`, {
+      method,
+      body: method === 'PATCH' && fields ? JSON.stringify({
+        title: fields.title,
+        description: fields.description,
+        topic: fields.topic,
+        max_score: String(fields.max_score),
+        submission_type: fields.submission_type,
+        open_at: fields.open_at ? new Date(fields.open_at).toISOString() : null,
+        due_at: fields.due_at ? new Date(fields.due_at).toISOString() : null,
+        allow_late: fields.allow_late,
+        allow_resubmit: fields.allow_resubmit,
+        assignment_scope: fields.assignment_scope,
+        student_public_ids: fields.assigned_student_ids,
+      }) : undefined,
+    })
+    notice.value = method === 'PATCH' ? 'Đã cập nhật bài tập.' : 'Đã gỡ bài tập khỏi lớp.'
+    dialog.value?.close()
+    removal.value?.close()
+    await load()
+  } catch (cause) {
+    actionError.value = cause instanceof Error ? cause.message : 'Không thể cập nhật bài tập.'
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
@@ -69,6 +145,7 @@ function status(item: StudentHomework) {
       <h2 class="font-bold text-slate-900">Bài tập đã giao</h2>
       <RouterLink v-if="teacher" :to="{ path: '/teacher/assignments', query: { class: classId } }" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Kho bài tập</RouterLink>
     </header>
+    <p v-if="notice" role="status" class="text-sm text-emerald-800">{{ notice }}</p>
     <p v-if="loading" role="status" class="text-sm text-slate-600">Đang tải bài tập…</p>
     <div v-else-if="error" role="alert" class="text-sm text-red-700">{{ error }}
       <button type="button" class="min-h-[44px] px-2 font-semibold underline" @click="load">Thử lại</button>
@@ -86,7 +163,11 @@ function status(item: StudentHomework) {
             <span v-if="item.late_count">Nộp muộn {{ item.late_count }}</span>
             <span>Chưa nộp {{ Math.max(0, item.target_count - item.submitted_count) }}</span>
           </div>
-          <RouterLink :to="{ path: '/teacher/assignments', query: { class: classId, publication: item.public_id } }" class="inline-flex min-h-[44px] items-center font-semibold text-blue-700">Xem bài nộp</RouterLink>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <RouterLink :to="{ path: '/teacher/assignments', query: { class: classId, publication: item.public_id } }" class="inline-flex min-h-[44px] items-center font-semibold text-blue-700">Xem bài nộp</RouterLink>
+            <button v-if="item.can_manage" type="button" :class="button" @click="openEditor(item)">Sửa bài tập</button>
+            <button v-if="item.can_manage" type="button" :class="[button, 'text-red-700']" @click="confirmRemoval(item)">Gỡ bài tập</button>
+          </div>
         </template>
         <template v-else>
           <p class="text-sm text-slate-700">{{ status(item) }}</p>
@@ -94,5 +175,49 @@ function status(item: StudentHomework) {
         </template>
       </li>
     </ul>
+    <dialog ref="dialog" aria-labelledby="homework-edit-title" class="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-2xl bg-white p-4 shadow-xl backdrop:bg-slate-900/50" @cancel="saving && $event.preventDefault()">
+      <form v-if="draft" class="grid gap-3 sm:grid-cols-2" @submit.prevent="changePublication('PATCH')">
+        <h3 id="homework-edit-title" class="font-bold sm:col-span-2">Sửa bài tập</h3>
+        <label class="grid gap-1 text-sm sm:col-span-2">Tiêu đề <input v-model="draft.title" required minlength="3" maxlength="255" :class="field"></label>
+        <label class="grid gap-1 text-sm sm:col-span-2">Nội dung và hướng dẫn <textarea v-model="draft.description" rows="4" maxlength="10000" :class="field" /></label>
+        <label class="grid gap-1 text-sm">Chủ đề <input v-model="draft.topic" maxlength="255" :class="field"></label>
+        <label class="grid gap-1 text-sm">Thang điểm <input v-model="draft.max_score" type="number" required min="1" max="100" step="0.01" :class="field"></label>
+        <label class="grid gap-1 text-sm sm:col-span-2">Hình thức nộp
+          <select v-model="draft.submission_type" :class="field">
+            <option v-for="(label, mode) in modes" :key="mode" :value="mode">{{ label }}</option>
+          </select>
+        </label>
+        <label class="grid gap-1 text-sm">Mở nộp <input v-model="draft.open_at" type="datetime-local" :class="field"></label>
+        <label class="grid gap-1 text-sm">Hạn nộp <input v-model="draft.due_at" type="datetime-local" :class="field"></label>
+        <label class="flex min-h-[44px] items-center gap-2 text-sm"><input v-model="draft.allow_late" type="checkbox"> Cho phép nộp muộn</label>
+        <label class="flex min-h-[44px] items-center gap-2 text-sm"><input v-model="draft.allow_resubmit" type="checkbox"> Cho phép nộp lại</label>
+        <label class="grid gap-1 text-sm sm:col-span-2">Đối tượng nhận
+          <select v-model="draft.assignment_scope" :class="field">
+            <option value="all">Cả lớp</option>
+            <option value="selected">Chọn học sinh</option>
+          </select>
+        </label>
+        <fieldset v-if="draft.assignment_scope === 'selected'" class="max-h-36 overflow-y-auto rounded-xl border px-3 sm:col-span-2">
+          <legend class="px-1 text-sm font-semibold">Học sinh được giao</legend>
+          <label v-for="student in students" :key="student.user_public_id" class="flex min-h-[44px] items-center gap-2 text-sm">
+            <input v-model="draft.assigned_student_ids" :value="student.user_public_id" type="checkbox"> {{ student.name }}
+          </label>
+        </fieldset>
+        <p v-if="actionError" role="alert" class="text-sm text-red-700 sm:col-span-2">{{ actionError }}</p>
+        <div class="flex flex-wrap gap-2 sm:col-span-2">
+          <button type="submit" :class="[button, 'bg-blue-700 text-white']" :disabled="saving">Lưu bài tập</button>
+          <button type="button" :class="button" :disabled="saving" @click="dialog?.close()">Hủy</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog ref="removal" aria-labelledby="homework-remove-title" class="m-auto w-[calc(100%-2rem)] max-w-md space-y-3 rounded-2xl bg-white p-4 shadow-xl backdrop:bg-slate-900/50" @cancel="saving && $event.preventDefault()">
+      <h3 id="homework-remove-title" class="font-bold">Gỡ bài tập khỏi lớp</h3>
+      <p class="text-sm">Gỡ bài tập “{{ current?.title }}” sẽ xóa bài nộp và điểm của lượt giao này.</p>
+      <p v-if="actionError" role="alert" class="text-sm text-red-700">{{ actionError }}</p>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" :class="[button, 'bg-red-700 text-white']" :disabled="saving" @click="changePublication('DELETE')">Xác nhận gỡ bài tập</button>
+        <button type="button" :class="button" :disabled="saving" @click="removal?.close()">Hủy</button>
+      </div>
+    </dialog>
   </section>
 </template>

@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{FromRow, MySql, QueryBuilder};
+use sqlx::{FromRow, MySql, MySqlConnection, QueryBuilder};
 use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
@@ -40,6 +40,64 @@ fn enabled() -> bool {
     true
 }
 
+async fn selected_students(
+    conn: &mut MySqlConnection,
+    class_id: u64,
+    selected: bool,
+    public_ids: &[String],
+) -> AppResult<Vec<u64>> {
+    if !selected {
+        return Ok(vec![]);
+    }
+    let public_ids: BTreeSet<&str> = public_ids.iter().map(String::as_str).collect();
+    if public_ids.is_empty() || public_ids.iter().any(|id| !is_valid_public_id(id)) {
+        return Err(AppError::Validation(
+            "Vui lòng chọn học sinh hợp lệ.".into(),
+        ));
+    }
+    let mut students = QueryBuilder::<MySql>::new(
+        "SELECT u.id FROM users u JOIN class_members cm ON cm.user_id = u.id
+         WHERE cm.role = 'STUDENT' AND cm.status = 'ACTIVE' AND cm.class_id = ",
+    );
+    students.push_bind(class_id).push(" AND u.public_id IN (");
+    let mut ids = students.separated(", ");
+    for id in &public_ids {
+        ids.push_bind(*id);
+    }
+    ids.push_unseparated(") FOR UPDATE");
+    let ids = students.build_query_scalar::<u64>().fetch_all(conn).await?;
+    if ids.len() != public_ids.len() {
+        return Err(AppError::Validation(
+            "Học sinh được chọn phải đang học trong lớp.".into(),
+        ));
+    }
+    Ok(ids)
+}
+
+async fn replace_recipients(
+    conn: &mut MySqlConnection,
+    publication: u64,
+    students: &[u64],
+) -> AppResult<()> {
+    sqlx::query("DELETE FROM assignment_publication_students WHERE assignment_publication_id = ?")
+        .bind(publication)
+        .execute(&mut *conn)
+        .await?;
+    if !students.is_empty() {
+        let mut recipients = QueryBuilder::<MySql>::new(
+            "INSERT INTO assignment_publication_students
+                 (assignment_publication_id, student_id, created_at, updated_at) ",
+        );
+        recipients.push_values(students, |mut row, student| {
+            row.push_bind(publication)
+                .push_bind(*student)
+                .push("NOW(), NOW()");
+        });
+        recipients.build().execute(conn).await?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize, FromRow)]
 pub(super) struct Publication {
     public_id: String,
@@ -65,19 +123,6 @@ pub(super) async fn publish(
         ));
     }
     let selected = payload.assignment_scope == AssignmentScope::Selected;
-    let student_public_ids: BTreeSet<&str> = payload
-        .student_public_ids
-        .iter()
-        .map(String::as_str)
-        .collect();
-    if selected
-        && (student_public_ids.is_empty()
-            || student_public_ids.iter().any(|id| !is_valid_public_id(id)))
-    {
-        return Err(AppError::Validation(
-            "Vui lòng chọn học sinh hợp lệ.".into(),
-        ));
-    }
 
     let mut tx = state.db.begin().await?;
     // Use the same assignment row lock as deletion to serialize both operations.
@@ -112,30 +157,8 @@ pub(super) async fn publish(
         AppError::NotFound("Không tìm thấy lớp đang hoạt động do bạn quản lý.".into())
     })?;
 
-    let student_ids = if selected {
-        let mut students = QueryBuilder::<MySql>::new(
-            "SELECT u.id FROM users u JOIN class_members cm ON cm.user_id = u.id
-             WHERE cm.role = 'STUDENT' AND cm.status = 'ACTIVE' AND cm.class_id = ",
-        );
-        students.push_bind(class_id).push(" AND u.public_id IN (");
-        let mut ids = students.separated(", ");
-        for id in &student_public_ids {
-            ids.push_bind(*id);
-        }
-        ids.push_unseparated(") FOR UPDATE");
-        let ids = students
-            .build_query_scalar::<u64>()
-            .fetch_all(&mut *tx)
-            .await?;
-        if ids.len() != student_public_ids.len() {
-            return Err(AppError::Validation(
-                "Học sinh được chọn phải đang học trong lớp.".into(),
-            ));
-        }
-        ids
-    } else {
-        Vec::new()
-    };
+    let student_ids =
+        selected_students(&mut tx, class_id, selected, &payload.student_public_ids).await?;
 
     let scope = if selected { "selected" } else { "all" };
     sqlx::query(
@@ -164,22 +187,7 @@ pub(super) async fn publish(
     .bind(class_id)
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM assignment_publication_students WHERE assignment_publication_id = ?")
-        .bind(publication_id)
-        .execute(&mut *tx)
-        .await?;
-    if !student_ids.is_empty() {
-        let mut recipients = QueryBuilder::<MySql>::new(
-            "INSERT INTO assignment_publication_students
-                 (assignment_publication_id, student_id, created_at, updated_at) ",
-        );
-        recipients.push_values(&student_ids, |mut row, student_id| {
-            row.push_bind(publication_id)
-                .push_bind(*student_id)
-                .push("NOW(), NOW()");
-        });
-        recipients.build().execute(&mut *tx).await?;
-    }
+    replace_recipients(&mut tx, publication_id, &student_ids).await?;
     let publication = sqlx::query_as::<_, Publication>(
         "SELECT ap.public_id, c.public_id AS class_public_id, c.name AS class_name,
                 ap.due_at, ap.allow_late, ap.allow_resubmit, ap.assignment_scope, ap.status
@@ -320,11 +328,16 @@ struct ClassHomework {
     class_name: String,
     title: String,
     description: Option<String>,
+    topic: Option<String>,
     max_score: Decimal,
     submission_type: String,
     assignment_scope: String,
     status: String,
+    open_at: Option<DateTime<Utc>>,
     due_at: Option<DateTime<Utc>>,
+    allow_late: bool,
+    allow_resubmit: bool,
+    assigned_student_ids: sqlx::types::Json<Vec<String>>,
     can_manage: bool,
     target_count: i64,
     submitted_count: i64,
@@ -352,7 +365,8 @@ pub(super) async fn list_class_homework(
      .ok_or_else(|| AppError::Forbidden("Bạn không có quyền xem bài tập của lớp này.".into()))?;
     let rows = sqlx::query_as::<_, ClassHomework>(
         "WITH publications AS (
-            SELECT ap.id, ap.public_id, ap.assignment_id, ap.assignment_scope, ap.status, ap.due_at, ap.created_at
+            SELECT ap.id, ap.public_id, ap.assignment_id, ap.assignment_scope, ap.status,
+                   ap.open_at, ap.due_at, ap.allow_late, ap.allow_resubmit, ap.created_at
             FROM assignment_publications ap WHERE ap.class_id = ?
          ), submission_counts AS (
             SELECT s.assignment_publication_id, COUNT(*) AS submitted_count,
@@ -361,12 +375,15 @@ pub(super) async fn list_class_homework(
             FROM submissions s JOIN publications ap ON s.assignment_publication_id = ap.id
             WHERE s.deleted_at IS NULL GROUP BY s.assignment_publication_id
          ), target_counts AS (
-            SELECT aps.assignment_publication_id, COUNT(*) AS target_count
+            SELECT aps.assignment_publication_id, COUNT(*) AS target_count, JSON_ARRAYAGG(u.public_id) AS students
             FROM assignment_publication_students aps JOIN publications ap ON aps.assignment_publication_id = ap.id
+            JOIN users u ON u.id = aps.student_id
             GROUP BY aps.assignment_publication_id
          )
          SELECT ap.public_id, a.public_id AS assignment_public_id, c.name AS class_name,
-                a.title, a.description, a.max_score, a.submission_type, COALESCE(ap.assignment_scope, 'all') AS assignment_scope, ap.status, ap.due_at,
+                a.title, a.description, a.topic, a.max_score, a.submission_type,
+                COALESCE(ap.assignment_scope, 'all') AS assignment_scope, ap.status, ap.open_at, ap.due_at,
+                ap.allow_late, ap.allow_resubmit, COALESCE(t.students, JSON_ARRAY()) AS assigned_student_ids,
                 (a.owner_teacher_id = ? AND (a.workspace_id IS NULL OR a.workspace_id <=> ?)) AS can_manage,
                 CASE WHEN ap.assignment_scope = 'selected' THEN COALESCE(t.target_count, 0)
                      ELSE (SELECT COUNT(*) FROM class_members m WHERE m.class_id = c.id
@@ -385,6 +402,153 @@ pub(super) async fn list_class_homework(
         [(CACHE_CONTROL, "private, no-store")],
         Json(ApiResponse::ok(rows)),
     ))
+}
+
+async fn lock_homework(
+    conn: &mut MySqlConnection,
+    auth: &AuthContext,
+    class: &str,
+    publication: &str,
+) -> AppResult<(u64, u64, u64)> {
+    auth.require_role("teacher")?;
+    let missing = || AppError::NotFound("Không tìm thấy bài tập để quản lý trong lớp.".into());
+    if !is_valid_public_id(class) || !is_valid_public_id(publication) {
+        return Err(missing());
+    }
+    sqlx::query_as(
+        "SELECT ap.id, a.id, c.id FROM assignment_publications ap
+         JOIN assignments a ON a.id = ap.assignment_id AND a.type = 'HOMEWORK'
+         JOIN classes c ON c.id = ap.class_id
+         WHERE ap.public_id = ? AND c.public_id = ? AND a.owner_teacher_id = ?
+           AND (a.workspace_id IS NULL OR a.workspace_id = ?)
+           AND (c.workspace_id IS NULL OR c.workspace_id = ?)
+           AND (c.owner_teacher_id = ? OR EXISTS (
+               SELECT 1 FROM class_members m WHERE m.class_id = c.id AND m.user_id = ?
+                 AND m.status = 'ACTIVE' AND m.role IN ('OWNER','TEACHER','ASSISTANT')
+           )) FOR UPDATE",
+    )
+    .bind(publication)
+    .bind(class)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
+    .bind(auth.active_workspace_id)
+    .bind(auth.user_id)
+    .bind(auth.user_id)
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(missing)
+}
+
+#[derive(Deserialize)]
+pub(super) struct HomeworkChange {
+    title: String,
+    description: Option<String>,
+    topic: Option<String>,
+    max_score: Decimal,
+    submission_type: String,
+    open_at: Option<DateTime<Utc>>,
+    due_at: Option<DateTime<Utc>>,
+    allow_late: bool,
+    allow_resubmit: bool,
+    assignment_scope: AssignmentScope,
+    #[serde(default)]
+    student_public_ids: Vec<String>,
+}
+
+pub(super) async fn update_homework(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, publication)): Path<(String, String)>,
+    Json(change): Json<HomeworkChange>,
+) -> AppResult<Json<ApiResponse<()>>> {
+    let mut tx = state.db.begin().await?;
+    let (id, assignment, class_id) = lock_homework(&mut tx, &auth, &class, &publication).await?;
+    let title = change.title.trim();
+    if !(3..=255).contains(&title.chars().count())
+        || change
+            .description
+            .as_ref()
+            .is_some_and(|text| text.chars().count() > 10_000)
+        || change
+            .topic
+            .as_ref()
+            .is_some_and(|text| text.chars().count() > 255)
+        || change.max_score < Decimal::ONE
+        || change.max_score > Decimal::new(100, 0)
+        || !matches!(
+            change.submission_type.as_str(),
+            "ALL" | "BOTH" | "TEXT" | "ONLINE_TEXT" | "FILE" | "FILE_UPLOAD"
+        )
+        || change
+            .open_at
+            .zip(change.due_at)
+            .is_some_and(|(open, due)| due < open)
+    {
+        return Err(AppError::Validation(
+            "Kiểm tra nội dung, thang điểm và thời hạn bài tập.".into(),
+        ));
+    }
+    let highest: Option<Decimal> = sqlx::query_scalar(
+        "SELECT MAX(s.score) FROM submissions s JOIN assignment_publications p ON p.id = s.assignment_publication_id
+         WHERE p.assignment_id = ? AND s.deleted_at IS NULL",
+    ).bind(assignment).fetch_one(&mut *tx).await?;
+    if highest.is_some_and(|score| score > change.max_score) {
+        return Err(AppError::Validation(
+            "Thang điểm mới không được thấp hơn điểm đã chấm.".into(),
+        ));
+    }
+    let selected = change.assignment_scope == AssignmentScope::Selected;
+    let students =
+        selected_students(&mut tx, class_id, selected, &change.student_public_ids).await?;
+    sqlx::query("UPDATE assignments SET title = ?, description = ?, topic = ?, max_score = ?, submission_type = ?, updated_at = NOW() WHERE id = ?")
+        .bind(title).bind(change.description.as_deref()).bind(change.topic.as_deref()).bind(change.max_score)
+        .bind(&change.submission_type).bind(assignment).execute(&mut *tx).await?;
+    let scope = if selected { "selected" } else { "all" };
+    sqlx::query("UPDATE assignment_publications SET open_at = ?, due_at = ?, allow_late = ?, allow_resubmit = ?,
+                 assignment_scope = ?, updated_at = NOW() WHERE id = ?")
+        .bind(change.open_at).bind(change.due_at).bind(change.allow_late).bind(change.allow_resubmit)
+        .bind(scope).bind(id).execute(&mut *tx).await?;
+    replace_recipients(&mut tx, id, &students).await?;
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "ASSIGNMENT_UPDATE",
+        Some("AssignmentPublication"),
+        Some(id),
+        json!({"assignment_scope": scope, "assigned_student_count": students.len()}),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(())))
+}
+
+pub(super) async fn detach_homework(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, publication)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<()>>> {
+    let mut tx = state.db.begin().await?;
+    let (id, _, class_id) = lock_homework(&mut tx, &auth, &class, &publication).await?;
+    sqlx::query("DELETE FROM assignment_publications WHERE id = ? AND class_id = ?")
+        .bind(id)
+        .bind(class_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "ASSIGNMENT_DETACH",
+        Some("class"),
+        Some(class_id),
+        json!({"publication_public_id": publication}),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(())))
 }
 
 #[derive(Serialize, FromRow)]

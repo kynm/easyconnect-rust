@@ -23,12 +23,7 @@ pub(super) const UPLOAD_LIMIT: usize = media::REQUEST_MAX;
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/v1/classes/{class}/feed",
-            get(list)
-                .post(create)
-                .layer(DefaultBodyLimit::max(media::REQUEST_MAX)),
-        )
+        .route("/api/v1/classes/{class}/feed", get(list).post(create))
         .route(
             "/api/v1/classes/{class}/feed/settings",
             patch(update_settings),
@@ -303,7 +298,7 @@ async fn create(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(class): Path<String>,
-    request: Request,
+    mut request: Request,
 ) -> AppResult<Json<ApiResponse<PostDto>>> {
     let multipart = request
         .headers()
@@ -315,6 +310,7 @@ async fn create(
         let scope = access(&mut conn, &auth, &class, false).await?;
         require_posting(&scope)?;
         drop(conn);
+        DefaultBodyLimit::max(media::REQUEST_MAX).apply(&mut request);
         let form = Multipart::from_request(request, &state)
             .await
             .map_err(|_| media::invalid_form())?;

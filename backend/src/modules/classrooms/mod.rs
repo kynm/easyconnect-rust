@@ -14,6 +14,7 @@ use utoipa::ToSchema;
 use validator::Validate;
 
 pub mod extra;
+mod schedules;
 
 async fn active_class_limit(db: &mut MySqlConnection, teacher_id: u64) -> AppResult<Option<i64>> {
     let limit: Option<Option<u32>> = sqlx::query_scalar(
@@ -45,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/classes/{public_id}", get(show_class))
         .route("/api/v1/classes/{public_id}/members", get(list_members))
         .merge(extra::extra_router())
+        .merge(schedules::router())
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]

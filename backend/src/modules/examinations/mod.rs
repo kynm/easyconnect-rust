@@ -19,6 +19,7 @@ use utoipa::ToSchema;
 
 pub mod extra;
 mod manual_grading;
+pub(crate) mod quick;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -49,6 +50,7 @@ pub fn router() -> Router<AppState> {
             post(adjust_attempt_score),
         )
         .merge(extra::extra_router())
+        .merge(quick::router())
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -416,12 +418,19 @@ pub async fn start_attempt(
         close_at: Option<DateTime<Utc>>,
         shuffle_questions: bool,
         shuffle_options: bool,
+        creation_mode: String,
+        retake_mode: String,
+        question_source_rules: Option<sqlx::types::Json<Value>>,
+        owner_teacher_id: u64,
+        workspace_id: Option<u64>,
+        total_score: Decimal,
     }
 
     let assign = sqlx::query_as::<_, AssignmentRow>(
-        "SELECT id, quiz_id, class_id, duration_minutes, attempt_limit, status, open_at, close_at,
-                shuffle_questions, shuffle_options
-         FROM quiz_assignments WHERE public_id = ? LIMIT 1",
+        "SELECT qa.id, qa.quiz_id, qa.class_id, qa.duration_minutes, qa.attempt_limit, qa.status, qa.open_at, qa.close_at,
+                qa.shuffle_questions, qa.shuffle_options, qa.creation_mode, qa.retake_mode, qa.question_source_rules,
+                q.owner_teacher_id, q.workspace_id, q.total_score
+         FROM quiz_assignments qa JOIN quizzes q ON q.id = qa.quiz_id WHERE qa.public_id = ? LIMIT 1",
     )
     .bind(&assignment_public_id)
     .fetch_optional(&state.db)
@@ -620,45 +629,32 @@ pub async fn start_attempt(
     let attempt_id = att_res.last_insert_id();
 
     // Freeze immutable snapshot of quiz questions + options (EC-QUIZ-001)
-    #[derive(FromRow)]
-    struct QuizQRow {
-        question_id: u64,
-        score: Decimal,
-        q_type: String,
-        content: String,
-        media: Option<sqlx::types::Json<Value>>,
-        group_id: Option<u64>,
-        group_order: Option<u32>,
-        blank_number: Option<u32>,
-    }
-
-    let quiz_questions = sqlx::query_as::<_, QuizQRow>(
-        "SELECT qq.question_id, qq.score, q.type AS q_type, q.content, q.media,
+    let quiz_questions = if assign.creation_mode == "QUICK" {
+        let context = quick::AttemptRules {
+            assignment: assign.id,
+            student: auth.user_id,
+            attempt: attempt_id,
+            owner: assign.owner_teacher_id,
+            workspace: assign.workspace_id,
+            score: assign.total_score,
+            keep_questions: assign.retake_mode == "KEEP_QUESTIONS" && attempt_count > 0,
+            rules: assign.question_source_rules.as_ref().map(|value| &value.0),
+        };
+        quick::attempt_questions(&mut tx, context).await?
+    } else {
+        sqlx::query_as::<_, QuizQRow>(
+            "SELECT qq.question_id, qq.score, q.type AS q_type, q.content, q.media,
                 q.question_group_id AS group_id, q.group_order, q.blank_number
          FROM quiz_questions qq
          JOIN questions q ON q.id = qq.question_id
          WHERE qq.quiz_id = ?
          ORDER BY qq.sort_order ASC, qq.id ASC",
-    )
-    .bind(assign.quiz_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let mut blocks: Vec<Vec<QuizQRow>> = Vec::new();
-    let mut group_indices = HashMap::new();
-    for question in quiz_questions {
-        if let Some(group_id) = question.group_id {
-            let index = *group_indices.entry(group_id).or_insert_with(|| {
-                blocks.push(Vec::new());
-                blocks.len() - 1
-            });
-            blocks[index].push(question);
-        } else {
-            blocks.push(vec![question]);
-        }
-    }
-    for block in &mut blocks {
-        block.sort_by_key(|question| question.group_order.unwrap_or_default());
-    }
+        )
+        .bind(assign.quiz_id)
+        .fetch_all(&mut *tx)
+        .await?
+    };
+    let mut blocks = question_blocks(quiz_questions);
     if assign.shuffle_questions {
         blocks.shuffle(&mut rand::thread_rng());
     }
@@ -785,6 +781,38 @@ pub async fn start_attempt(
         remaining_seconds: (expires_at - now).num_seconds().max(0),
         questions: response_questions,
     })))
+}
+
+#[derive(FromRow)]
+struct QuizQRow {
+    question_id: u64,
+    score: Decimal,
+    q_type: String,
+    content: String,
+    media: Option<sqlx::types::Json<Value>>,
+    group_id: Option<u64>,
+    group_order: Option<u32>,
+    blank_number: Option<u32>,
+}
+
+fn question_blocks(questions: Vec<QuizQRow>) -> Vec<Vec<QuizQRow>> {
+    let mut blocks: Vec<Vec<QuizQRow>> = Vec::new();
+    let mut group_indices = HashMap::new();
+    for question in questions {
+        if let Some(group_id) = question.group_id {
+            let index = *group_indices.entry(group_id).or_insert_with(|| {
+                blocks.push(Vec::new());
+                blocks.len() - 1
+            });
+            blocks[index].push(question);
+        } else {
+            blocks.push(vec![question]);
+        }
+    }
+    for block in &mut blocks {
+        block.sort_by_key(|question| question.group_order.unwrap_or_default());
+    }
+    blocks
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1310,12 +1338,15 @@ pub async fn assign_quiz(
     struct QuizRow {
         id: u64,
         default_duration: u32,
+        creation_mode: String,
     }
     let quiz = sqlx::query_as::<_, QuizRow>(
-        "SELECT id, default_duration FROM quizzes WHERE public_id = ? AND owner_teacher_id = ? LIMIT 1",
+        "SELECT id, default_duration, creation_mode FROM quizzes WHERE public_id = ? AND owner_teacher_id = ?
+         AND (workspace_id IS NULL OR workspace_id = ?) LIMIT 1",
     )
     .bind(&payload.quiz_public_id)
     .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::Forbidden("Đề kiểm tra không thuộc quyền sở hữu của bạn.".to_string()))?;
@@ -1323,11 +1354,13 @@ pub async fn assign_quiz(
     let class_id: u64 = sqlx::query_scalar(
         "SELECT c.id FROM classes c
          LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = ? AND cm.status = 'ACTIVE' AND cm.role IN ('OWNER','TEACHER','ASSISTANT')
-         WHERE c.public_id = ? AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
+         WHERE c.public_id = ? AND c.status = 'ACTIVE' AND (c.workspace_id IS NULL OR c.workspace_id = ?)
+           AND (c.owner_teacher_id = ? OR cm.id IS NOT NULL)
          LIMIT 1",
     )
     .bind(auth.user_id)
     .bind(&payload.class_public_id)
+    .bind(auth.active_workspace_id)
     .bind(auth.user_id)
     .fetch_optional(&state.db)
     .await?
@@ -1336,10 +1369,28 @@ pub async fn assign_quiz(
     let assign_pub = new_public_id();
     let duration = payload.duration_minutes.unwrap_or(quiz.default_duration);
     let limit = payload.attempt_limit.unwrap_or(1);
+    let (source_rules, retake_mode) = if quiz.creation_mode == "QUICK" {
+        let (rules, retake): (sqlx::types::Json<Value>, String) = sqlx::query_as(
+            "SELECT question_source_rules, retake_mode FROM quiz_assignments
+             WHERE quiz_id = ? AND creation_mode = 'QUICK' AND question_source_rules IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(quiz.id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| {
+            AppError::Conflict("Bài kiểm tra nhanh thiếu cấu hình ngân hàng câu hỏi.".into())
+        })?;
+        (Some(rules), retake)
+    } else {
+        (None, "HIGHEST".to_owned())
+    };
 
     sqlx::query(
-        "INSERT INTO quiz_assignments (public_id, quiz_id, class_id, duration_minutes, attempt_limit, open_at, close_at, shuffle_questions, shuffle_options, show_score_policy, show_answer_policy, status, creation_mode, retake_mode, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PUBLISHED', 'STANDARD', 'HIGHEST', NOW(), NOW())",
+        "INSERT INTO quiz_assignments (public_id, quiz_id, class_id, duration_minutes, attempt_limit, open_at, close_at,
+          shuffle_questions, shuffle_options, show_score_policy, show_answer_policy, status, creation_mode, question_source_rules,
+          retake_mode, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PUBLISHED', ?, ?, ?, NOW(), NOW())",
     )
     .bind(&assign_pub)
     .bind(quiz.id)
@@ -1352,6 +1403,9 @@ pub async fn assign_quiz(
     .bind(payload.shuffle_options)
     .bind(score_policy)
     .bind(answer_policy)
+    .bind(if source_rules.is_some() { "QUICK" } else { "STANDARD" })
+    .bind(source_rules)
+    .bind(retake_mode)
     .execute(&state.db)
     .await?;
 

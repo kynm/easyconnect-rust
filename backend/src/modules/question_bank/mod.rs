@@ -418,7 +418,23 @@ pub async fn delete_question(
         return Err(AppError::NotFound("Không tìm thấy câu hỏi.".to_string()));
     }
 
+    let bank = sqlx::query_scalar::<_, Option<u64>>(
+        "SELECT question_bank_id FROM questions WHERE public_id = ? AND owner_teacher_id = ?
+         AND (workspace_id = ? OR workspace_id IS NULL)",
+    )
+    .bind(&public_id)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy câu hỏi.".into()))?;
     let mut tx = state.db.begin().await?;
+    if let Some(bank) = bank {
+        sqlx::query("SELECT id FROM question_banks WHERE id = ? FOR UPDATE")
+            .bind(bank)
+            .fetch_optional(&mut *tx)
+            .await?;
+    }
     let q_id: Option<u64> = sqlx::query_scalar(
         "SELECT id FROM questions WHERE public_id = ? AND owner_teacher_id = ?
          AND (workspace_id = ? OR workspace_id IS NULL) FOR UPDATE",
@@ -441,6 +457,15 @@ pub async fn delete_question(
         return Err(AppError::Conflict(
             "Câu hỏi đang được sử dụng trong đề kiểm tra nên không thể xóa.".to_string(),
         ));
+    }
+    if let Some(bank) = bank {
+        crate::modules::examinations::quick::ensure_question_removable(
+            &mut tx,
+            bank,
+            q_id,
+            auth.user_id,
+        )
+        .await?;
     }
 
     sqlx::query("DELETE FROM question_options WHERE question_id = ?")

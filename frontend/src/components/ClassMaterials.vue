@@ -16,11 +16,14 @@ interface Resource {
   public_id: string
   title: string
   description: string | null
+  topic: string | null
   file_name: string
   mime_type: string
   file_size_bytes: number
   file_public_id: string | null
   has_file?: boolean
+  can_edit?: boolean
+  published_at?: string
 }
 
 export interface Materials {
@@ -56,6 +59,9 @@ const search = ref('')
 const selected = ref<string[]>([])
 const picker = ref<HTMLDialogElement>()
 const confirmation = ref<HTMLDialogElement>()
+const resourceEditor = ref<HTMLDialogElement>()
+const editingResource = ref<Resource>()
+const resourceDraft = ref({ title: '', topic: '', description: '' })
 const lessonDialog = ref<InstanceType<typeof ClassLessonDialog>>()
 const uploadDialog = ref<HTMLDialogElement>()
 const filePicker = ref<HTMLInputElement>()
@@ -68,6 +74,44 @@ const previewTypes = new Set([
   'audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg',
   'video/mp4', 'video/webm', 'video/quicktime',
 ])
+const dateFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short' })
+const sizeFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 })
+
+function mediaDetails(item: Resource) {
+  const kind = item.file_name.match(/\.([a-z\d]+)$/i)?.[1]?.toUpperCase() || item.mime_type
+  const bytes = item.file_size_bytes
+  const size = bytes >= 1048576 ? `${sizeFormat.format(bytes / 1048576)} MiB`
+    : bytes >= 1024 ? `${sizeFormat.format(bytes / 1024)} KiB` : `${bytes} B`
+  const date = item.published_at ? dateFormat.format(new Date(item.published_at)) : ''
+  return [kind, item.has_file ? size : '', item.topic, date].filter(Boolean).join(' · ')
+}
+
+function editResource(item: Resource) {
+  editingResource.value = item
+  resourceDraft.value = { title: item.title, topic: item.topic ?? '', description: item.description ?? '' }
+  dialogError.value = ''
+  status.value = ''
+  resourceEditor.value?.showModal()
+}
+
+async function saveResource() {
+  if (saving.value || !editingResource.value) return
+  saving.value = true
+  dialogError.value = ''
+  try {
+    await apiRequest(`${props.endpoint}/resources/${encodeURIComponent(editingResource.value.public_id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(resourceDraft.value),
+    })
+    resourceEditor.value?.close()
+    await load()
+    status.value = 'Đã cập nhật tài liệu.'
+  } catch (cause) {
+    dialogError.value = cause instanceof Error ? cause.message : 'Không thể cập nhật tài liệu.'
+  } finally {
+    saving.value = false
+  }
+}
 
 function key(entry: { kind: string; public_id: string }) {
   return `${entry.kind}/${entry.public_id}`
@@ -244,6 +288,7 @@ defineExpose({ createLesson, openUpload })
         <div class="min-w-0 flex-1 break-words">
           <h3 class="font-semibold text-slate-900">{{ item.title }}</h3>
           <p class="text-xs text-slate-600">{{ item.kind === 'lessons' ? item.topic || item.lesson_type : item.file_name }}</p>
+          <p v-if="item.kind === 'resources'" class="mt-1 text-xs text-slate-600">{{ mediaDetails(item) }}</p>
           <span v-if="item.kind === 'lessons' && item.status === 'DRAFT'" class="text-xs font-semibold text-amber-800">Bản nháp</span>
           <p v-if="item.description" class="mt-1 whitespace-pre-wrap text-sm text-slate-700">{{ item.description }}</p>
         </div>
@@ -254,10 +299,26 @@ defineExpose({ createLesson, openUpload })
             <a v-if="previewTypes.has(item.mime_type)" :href="`${endpoint}/${key(item)}/file?preview=true`" target="_blank" rel="noopener" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Xem online</a>
             <a :href="`${endpoint}/${key(item)}/file`" :download="item.file_name" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Tải xuống</a>
           </template>
+          <button v-if="item.kind === 'resources' && item.can_edit" type="button"
+            class="min-h-[44px] rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700"
+            :aria-label="`Sửa ${item.title}`" @click="editResource(item)">Sửa</button>
           <button v-if="staff" type="button" :aria-label="`Gỡ ${item.title}`" class="min-h-[44px] px-3 text-sm font-semibold text-red-700" @click="askRemove(item)">Gỡ</button>
         </div>
       </li>
     </ul>
+    <dialog ref="resourceEditor" aria-labelledby="class-resource-edit" class="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl backdrop:bg-slate-900/50" @cancel="saving && $event.preventDefault()">
+      <form class="space-y-3" @submit.prevent="saveResource">
+        <h2 id="class-resource-edit" class="font-bold text-slate-900">Sửa tài liệu</h2>
+        <label class="grid gap-1 text-sm">Tiêu đề <input v-model.trim="resourceDraft.title" required minlength="2" maxlength="200" class="min-h-[44px] rounded-lg border px-3"></label>
+        <label class="grid gap-1 text-sm">Chủ đề <input v-model.trim="resourceDraft.topic" maxlength="100" class="min-h-[44px] rounded-lg border px-3"></label>
+        <label class="grid gap-1 text-sm">Mô tả <textarea v-model.trim="resourceDraft.description" rows="3" maxlength="1000" class="rounded-lg border p-3" /></label>
+        <p v-if="dialogError" role="alert" class="text-sm text-red-700">{{ dialogError }}</p>
+        <div class="flex flex-wrap justify-end gap-2">
+          <button type="button" :disabled="saving" class="min-h-[44px] rounded-lg border px-3 text-sm font-semibold" @click="resourceEditor?.close()">Hủy</button>
+          <button type="submit" :disabled="saving" class="min-h-[44px] rounded-lg bg-blue-700 px-3 text-sm font-semibold text-white">Lưu tài liệu</button>
+        </div>
+      </form>
+    </dialog>
     <dialog ref="picker" aria-labelledby="class-material-picker" class="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-xl rounded-2xl bg-white p-5 shadow-xl backdrop:bg-slate-900/50" @cancel="saving && $event.preventDefault()">
       <form class="space-y-3" @submit.prevent="publish">
         <h2 id="class-material-picker" class="font-bold text-slate-900">Thêm từ Kho học liệu</h2>

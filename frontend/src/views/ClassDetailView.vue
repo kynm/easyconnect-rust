@@ -8,7 +8,9 @@ import ClassFeed from '../components/ClassFeed.vue'
 import ClassGradebook from '../components/ClassGradebook.vue'
 import ClassInvitationPanel from '../components/ClassInvitationPanel.vue'
 import ClassMaterials from '../components/ClassMaterials.vue'
+import ClassQuickQuiz from '../components/ClassQuickQuiz.vue'
 import ClassRoadmap, { type RoadmapPhase } from '../components/ClassRoadmap.vue'
+import ClassSchedulePanel from '../components/ClassSchedulePanel.vue'
 import { useAuthStore } from '../stores/auth'
 import { apiRequest, type ClassItem } from '../services/api'
 
@@ -106,6 +108,8 @@ const editDialog = ref<HTMLDialogElement>()
 const sectionsDialog = ref<HTMLDialogElement>()
 const addContentDialog = ref<HTMLDialogElement>()
 const classMaterials = ref<InstanceType<typeof ClassMaterials>>()
+const quickQuiz = ref<InstanceType<typeof ClassQuickQuiz>>()
+const quizNotice = ref('')
 const editForm = ref({ name: '', subject: '', grade: '', school_year: '', description: '' })
 const editError = ref('')
 const savingClass = ref(false)
@@ -345,6 +349,7 @@ async function removeMember(member: MemberItem) {
           <div v-if="canUpdate" class="flex flex-wrap gap-2.5">
             <button type="button" class="min-h-[44px] rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800" @click="selectSection('manage')">Chia sẻ lớp học</button>
             <button type="button" aria-haspopup="dialog" class="min-h-[44px] rounded-xl bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50" @click="openEdit">Cập nhật lớp</button>
+            <ClassSchedulePanel :endpoint="classEndpoint" :editable="true" />
             <button type="button" aria-haspopup="dialog" class="min-h-[44px] rounded-xl bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50" @click="addContentDialog?.showModal()">Thêm nội dung</button>
           </div>
         </div>
@@ -356,9 +361,10 @@ async function removeMember(member: MemberItem) {
             Mã lớp: <strong class="font-mono text-blue-700">{{ classroom.class_code }}</strong> · Vai trò: {{ classroom.member_role }}
           </p>
         </div>
-        <router-link to="/student/dashboard" class="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700">
-          ← Danh sách lớp
-        </router-link>
+        <div class="flex flex-wrap gap-2">
+          <ClassSchedulePanel :endpoint="classEndpoint" :editable="false" />
+          <router-link to="/student/dashboard" class="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700">← Danh sách lớp</router-link>
+        </div>
       </div>
 
       <div v-if="error" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ error }}</div>
@@ -374,6 +380,7 @@ async function removeMember(member: MemberItem) {
           <button type="button" class="min-h-[44px] rounded-lg bg-slate-50 px-3 text-left text-sm font-semibold" @click="addContent('resources')">Tải tài liệu</button>
           <RouterLink :to="{ path: '/teacher/assignments', query: { class: classPublicId, create: '1' } }" class="flex min-h-[44px] items-center rounded-lg bg-slate-50 px-3 text-sm font-semibold">Tạo bài tập</RouterLink>
           <button type="button" class="min-h-[44px] rounded-lg bg-slate-50 px-3 text-left text-sm font-semibold" @click="addContent('quizzes')">Giao bài kiểm tra</button>
+          <button type="button" class="min-h-[44px] rounded-lg bg-slate-50 px-3 text-left text-sm font-semibold" @click="addContentDialog?.close(); activeTab = 'quizzes'; quickQuiz?.open()">Kiểm tra nhanh</button>
         </div>
       </dialog>
 
@@ -424,8 +431,10 @@ async function removeMember(member: MemberItem) {
         :mode="activeTab === 'resources' ? 'resources' : 'lessons'" :staff="canUpdate"
         :visible="activeTab === 'lessons' || activeTab === 'resources'"
         @counts="(lessons, resources) => materialCounts = { lessons, resources }" />
-      <ClassAssignments v-show="activeTab === 'assignments'" :class-id="classPublicId" :teacher="isTeacher"
+      <ClassAssignments v-show="activeTab === 'assignments'" :class-id="classPublicId" :teacher="isTeacher" :visible="activeTab === 'assignments'" :students="activeStudents"
         @count="assignmentCount = $event" />
+      <ClassQuickQuiz v-if="canUpdate" ref="quickQuiz" :endpoint="classEndpoint" :class-name="classroom.name"
+        @created="quizNotice = 'Đã giao bài kiểm tra nhanh.'; loadAssessments()" />
 
       <ClassGradebook v-if="activeTab === 'gradebook' && isTeacher" :class-id="classPublicId" />
 
@@ -434,11 +443,13 @@ async function removeMember(member: MemberItem) {
         <div v-if="canUpdate" class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-4">
           <h2 class="font-bold text-slate-900">Kiểm tra của lớp học</h2>
           <div class="flex flex-wrap gap-2">
+            <button v-if="classroom.status === 'ACTIVE'" type="button" class="min-h-[44px] rounded-xl bg-blue-700 px-3 text-sm font-semibold text-white" @click="quickQuiz?.open()">Kiểm tra nhanh</button>
             <RouterLink :to="{ path: '/teacher/quizzes', query: { class: classPublicId } }" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Chọn từ đề có sẵn</RouterLink>
             <RouterLink :to="{ path: '/teacher/exam-import', query: { class: classPublicId } }" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Tạo từ file</RouterLink>
             <RouterLink :to="{ path: '/teacher/essay-assessments', query: { class: classPublicId, create: '1' } }" class="inline-flex min-h-[44px] items-center rounded-xl bg-blue-50 px-3 text-sm font-semibold text-blue-700">Tạo bài nộp file</RouterLink>
           </div>
         </div>
+        <p v-if="quizNotice" role="status" class="text-sm text-emerald-800">{{ quizNotice }}</p>
         <p v-if="examError" role="alert" class="text-sm text-red-700">
           {{ examError }}
           <button type="button" class="min-h-[44px] px-2 font-semibold underline" @click="loadAssessments">Thử lại</button>
@@ -477,7 +488,7 @@ async function removeMember(member: MemberItem) {
 
       <!-- Roadmap -->
       <ClassRoadmap v-else-if="activeTab === 'roadmap'" :endpoint="classEndpoint" :phases="phases"
-        :staff="canUpdate" :roster="members" @phases-changed="phases = $event" />
+        :staff="canUpdate" :roster="members" @phases-changed="phases = $event" @open-section="selectSection" />
 
       <!-- Comments -->
       <section v-else-if="activeTab === 'comments'" class="space-y-4">

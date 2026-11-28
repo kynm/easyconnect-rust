@@ -2,18 +2,23 @@ use super::{CreatePhaseRequest, RoadmapPhaseDto};
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::modules::auth::AuthContext;
+use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id};
 use axum::extract::{Path, State};
 use axum::routing::patch;
 use axum::{Json, Router};
 use serde::Deserialize;
+use serde_json::json;
 use sqlx::{MySql, MySqlConnection, QueryBuilder};
 use std::collections::HashSet;
 use validator::Validate;
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/classes/{class}/roadmap/{phase}", patch(update))
+        .route(
+            "/api/v1/classes/{class}/roadmap/{phase}",
+            patch(update).delete(remove),
+        )
         .route(
             "/api/v1/classes/{class}/roadmap/{phase}/completion",
             patch(complete),
@@ -65,6 +70,39 @@ async fn phase_by_public_id(
     .fetch_optional(conn)
     .await?
     .ok_or_else(not_found)
+}
+
+async fn remove(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, phase)): Path<(String, String)>,
+) -> AppResult<Json<ApiResponse<()>>> {
+    let mut tx = state.db.begin().await?;
+    let class_id = lock_staff_class(&mut tx, &auth, &class).await?;
+    let existing = phase_by_public_id(&mut tx, class_id, &phase).await?;
+    sqlx::query("DELETE FROM class_roadmaps WHERE class_id = ? AND public_id = ?")
+        .bind(class_id)
+        .bind(&existing.public_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE class_roadmaps p JOIN (
+           SELECT id, ROW_NUMBER() OVER (ORDER BY sort_order, id) AS position FROM class_roadmaps WHERE class_id = ?
+         ) ordered ON ordered.id = p.id SET p.sort_order = ordered.position WHERE p.class_id = ?",
+    ).bind(class_id).bind(class_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "CLASS_ROADMAP_PHASE_DELETE",
+        Some("class"),
+        Some(class_id),
+        json!({"phase_public_id":existing.public_id}),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(())))
 }
 
 async fn update(

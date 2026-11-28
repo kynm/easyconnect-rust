@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { apiRequest } from '../services/api'
+import RoadmapLinkEditor, { type LinkDraft, type LinkKind, type LinkOption } from './RoadmapLinkEditor.vue'
 
 export interface RoadmapPhase {
   public_id: string
@@ -19,6 +20,9 @@ interface Item {
   my_status: string | null
   my_score: string | null
   my_feedback: string | null
+  link_kind: LinkKind | null
+  link_public_id: string | null
+  link_url: string | null
 }
 interface Student {
   public_id: string
@@ -34,7 +38,7 @@ const props = defineProps<{
   staff: boolean
   roster: { user_public_id: string; name: string; role: string; status: string }[]
 }>()
-const emit = defineEmits<{ phasesChanged: [phases: RoadmapPhase[]] }>()
+const emit = defineEmits<{ phasesChanged: [phases: RoadmapPhase[]]; openSection: [section: 'lessons' | 'resources' | 'assignments' | 'quizzes'] }>()
 const url = computed(() => `${props.endpoint}/roadmap`)
 const items = ref<Item[]>([])
 const progress = ref<{ assigned_count: number; achieved_count: number; progress_percent: number }>()
@@ -47,6 +51,22 @@ const phaseDraft = ref({ title: '', expected_completion_date: '', note: '' })
 const newItem = ref({ phase: '', title: '', description: '', date: '', everyone: true, students: [] as string[] })
 const editingItem = ref('')
 const itemDraft = ref({ title: '', description: '', date: '', active: true, syncRoster: false, students: [] as string[] })
+const emptyLink = (): LinkDraft => ({ kind: 'NONE', public_id: '', url: '' })
+const newLink = ref(emptyLink())
+const editLink = ref(emptyLink())
+const linkOptions = ref<LinkOption[]>([])
+const linksLoading = ref(false)
+const linksError = ref('')
+const collapsed = ref(new Set<string>())
+const drag = ref<{ kind: 'phase' | 'item'; id: string; phase?: string }>()
+const confirmation = ref<HTMLDialogElement>()
+const deletion = ref<{ kind: 'phase' | 'item'; public_id: string; title: string }>()
+const linkSections = {
+  LESSON: { tab: 'lessons', label: 'Xem bài giảng trong lớp' },
+  RESOURCE: { tab: 'resources', label: 'Xem tài liệu học tập' },
+  ASSIGNMENT: { tab: 'assignments', label: 'Xem bài tập trong lớp' },
+  QUIZ: { tab: 'quizzes', label: 'Xem đề kiểm tra' },
+} as const
 const evaluation = ref({ status: 'NOT_ASSESSED', score: '', feedback: '', published: true })
 const busy = ref(false)
 const error = ref('')
@@ -133,12 +153,16 @@ function markPhase(phase: RoadmapPhase) {
 }
 
 function movePhase(phase: RoadmapPhase, offset: -1 | 1) {
+  return reorderPhase(phase, props.phases.findIndex(row => row.public_id === phase.public_id) + offset)
+}
+
+function reorderPhase(phase: RoadmapPhase, target: number) {
   return run(async () => {
     const phases = [...props.phases]
     const index = phases.findIndex(row => row.public_id === phase.public_id)
-    if (index < 0 || !phases[index + offset]) return
+    if (index < 0 || index === target || !phases[target]) return
     phases.splice(index, 1)
-    phases.splice(index + offset, 0, phase)
+    phases.splice(target, 0, phase)
     const ordered = await apiRequest<RoadmapPhase[]>(`${url.value}/reorder`, {
       method: 'PATCH',
       body: JSON.stringify({ items: phases.map((row, position) => ({ public_id: row.public_id, sort_order: position + 1 })) }),
@@ -148,8 +172,23 @@ function movePhase(phase: RoadmapPhase, offset: -1 | 1) {
   })
 }
 
+async function loadLinkOptions() {
+  if (linksLoading.value) return
+  linksLoading.value = true
+  linksError.value = ''
+  try {
+    linkOptions.value = await apiRequest<LinkOption[]>(`${url.value}/link-options`, { cache: 'no-store' })
+  } catch (cause) {
+    linksError.value = cause instanceof Error ? cause.message : 'Không thể tải nội dung liên kết.'
+  } finally {
+    linksLoading.value = false
+  }
+}
+
 function startItem(phase: string) {
   newItem.value = { phase, title: '', description: '', date: '', everyone: true, students: [] }
+  newLink.value = emptyLink()
+  if (phase) void loadLinkOptions()
 }
 
 function saveItem() {
@@ -162,6 +201,7 @@ function saveItem() {
         description: draft.description,
         expected_completion_date: draft.date || null,
         student_public_ids: draft.everyone ? null : draft.students,
+        link: newLink.value,
       }),
     })
     items.value.push(item)
@@ -175,6 +215,11 @@ function phaseItems(phase: string) {
 }
 
 function editItem(item: Item) {
+  editLink.value = {
+    kind: item.link_url || item.link_public_id ? item.link_kind ?? 'NONE' : 'NONE',
+    url: item.link_url ?? '', public_id: item.link_public_id ?? '',
+  }
+  void loadLinkOptions()
   return run(async () => {
     const assigned = await apiRequest<Student[]>(`${url.value}/sub-items/${item.public_id}/students`)
     itemDraft.value = {
@@ -198,6 +243,7 @@ function updateItem(item: Item) {
         title: draft.title,
         description: draft.description,
         expected_completion_date: draft.date || null,
+        link: editLink.value,
         is_active: draft.active,
         student_public_ids: draft.syncRoster ? draft.students : undefined,
       }),
@@ -221,12 +267,17 @@ function duplicateItem(item: Item) {
 }
 
 function moveItem(item: Item, offset: -1 | 1) {
+  const index = phaseItems(item.phase_public_id).findIndex(current => current.public_id === item.public_id)
+  return reorderItem(item, index + offset)
+}
+
+function reorderItem(item: Item, target: number) {
   return run(async () => {
     const ordered = phaseItems(item.phase_public_id)
     const index = ordered.findIndex(current => current.public_id === item.public_id)
-    if (index < 0 || !ordered[index + offset]) return
+    if (index < 0 || index === target || !ordered[target]) return
     ordered.splice(index, 1)
-    ordered.splice(index + offset, 0, item)
+    ordered.splice(target, 0, item)
     await apiRequest(`${url.value}/phases/${item.phase_public_id}/sub-items/reorder`, {
       method: 'PATCH',
       body: JSON.stringify({ public_ids: ordered.map(current => current.public_id) }),
@@ -234,6 +285,72 @@ function moveItem(item: Item, offset: -1 | 1) {
     await loadItems()
     message.value = 'Đã cập nhật thứ tự mục học.'
   })
+}
+
+function startDrag(event: DragEvent, kind: 'phase' | 'item', id: string, phase?: string) {
+  if (busy.value || !props.staff || !event.dataTransfer) return
+  drag.value = { kind, id, phase }
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('text/plain', id)
+}
+
+function allowDrop(event: DragEvent, kind: 'phase' | 'item', phase?: string) {
+  if (drag.value?.kind === kind && drag.value.phase === phase) event.preventDefault()
+}
+
+function drop(event: DragEvent, kind: 'phase' | 'item', target: number, phase?: string) {
+  const source = drag.value
+  if (source?.kind !== kind || source.phase !== phase) return
+  event.preventDefault()
+  event.stopPropagation()
+  drag.value = undefined
+  if (kind === 'phase') {
+    const phase = props.phases.find(row => row.public_id === source.id)
+    if (phase) void reorderPhase(phase, target)
+  } else {
+    const item = items.value.find(row => row.public_id === source.id)
+    if (item) void reorderItem(item, target)
+  }
+}
+
+function togglePhase(id: string) {
+  if (collapsed.value.has(id)) collapsed.value.delete(id)
+  else collapsed.value.add(id)
+}
+
+function askRemoval(kind: 'phase' | 'item', row: { public_id: string; title: string }) {
+  deletion.value = { kind, public_id: row.public_id, title: row.title }
+  confirmation.value?.showModal()
+}
+
+function remove() {
+  return run(async () => {
+    const selected = deletion.value
+    if (!selected) return
+    const nested = selected.kind === 'phase' ? '' : '/sub-items'
+    try {
+      await apiRequest(`${url.value}${nested}/${encodeURIComponent(selected.public_id)}`, { method: 'DELETE' })
+    } finally {
+      confirmation.value?.close()
+    }
+    if (selected.kind === 'phase') {
+      emit('phasesChanged', props.phases.filter(row => row.public_id !== selected.public_id))
+      items.value = items.value.filter(row => row.phase_public_id !== selected.public_id)
+      message.value = 'Đã xóa giai đoạn.'
+    } else {
+      items.value = items.value.filter(row => row.public_id !== selected.public_id)
+      message.value = 'Đã xóa mục học.'
+    }
+  })
+}
+
+function linkSection(kind: LinkKind | null) {
+  return kind && kind !== 'URL' && kind !== 'NONE' ? linkSections[kind] : undefined
+}
+
+function followLink(kind: LinkKind | null) {
+  const destination = linkSection(kind)
+  if (destination) emit('openSection', destination.tab)
 }
 
 async function loadRoster(id: string) {
@@ -299,7 +416,8 @@ function saveEvaluation(id: string) {
       <progress class="mt-2 w-full" max="100" :value="progress.progress_percent" aria-label="Tiến độ lộ trình">{{ progress.progress_percent }}%</progress>
     </div>
     <p v-if="!phases.length" class="rounded-xl border bg-white p-4 text-sm text-slate-600">Chưa có lộ trình học tập.</p>
-    <article v-for="(phase, index) in phases" :key="phase.public_id" class="space-y-3 rounded-xl border bg-white p-4">
+    <article v-for="(phase, index) in phases" :key="phase.public_id" class="space-y-3 rounded-xl border bg-white p-4"
+      @dragover="allowDrop($event, 'phase')" @drop="drop($event, 'phase', index)">
       <header class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 class="font-bold">{{ phase.title }}</h3>
@@ -309,13 +427,19 @@ function saveEvaluation(id: string) {
           </p>
         </div>
         <span class="rounded bg-slate-100 px-2 py-1 text-xs">{{ phase.is_completed ? 'Hoàn thành' : 'Đang học' }}</span>
-        <button v-if="staff" type="button" :class="button" :disabled="busy" @click="startItem(phase.public_id)">Thêm mục học</button>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" :class="button" :aria-expanded="!collapsed.has(phase.public_id)" @click="togglePhase(phase.public_id)">{{ collapsed.has(phase.public_id) ? 'Mở rộng' : 'Thu gọn' }}</button>
+          <button v-if="staff" type="button" :class="button" :disabled="busy" @click="collapsed.delete(phase.public_id); startItem(phase.public_id)">Thêm mục học</button>
+        </div>
       </header>
       <div v-if="staff" class="flex flex-wrap gap-2">
         <button type="button" :class="button" :disabled="busy" @click="startPhaseEdit(phase)">Sửa giai đoạn</button>
         <button type="button" :class="button" :disabled="busy" @click="markPhase(phase)">{{ phase.is_completed ? 'Bỏ đánh dấu hoàn thành' : 'Đánh dấu hoàn thành' }}</button>
         <button type="button" :class="button" :disabled="busy || index === 0" @click="movePhase(phase, -1)">Chuyển lên</button>
         <button type="button" :class="button" :disabled="busy || index === phases.length - 1" @click="movePhase(phase, 1)">Chuyển xuống</button>
+        <button type="button" :class="[button, 'text-red-700']" :disabled="busy" @click="askRemoval('phase', phase)">Xóa giai đoạn</button>
+        <span v-if="phases.length > 1" draggable="true" class="hidden min-h-[44px] cursor-grab items-center px-2 font-semibold text-slate-600 sm:inline-flex"
+          @dragstart="startDrag($event, 'phase', phase.public_id)" @dragend="drag = undefined">Kéo giai đoạn</span>
       </div>
       <form v-if="staff && editingPhase === phase.public_id" class="grid gap-2 rounded-lg border p-3 sm:grid-cols-2" @submit.prevent="editPhase">
         <label class="block text-sm">Nội dung học
@@ -336,6 +460,7 @@ function saveEvaluation(id: string) {
         <label class="block text-sm">Tên mục <input id="roadmap-item-title" v-model="newItem.title" :class="input" type="text" required minlength="2" maxlength="255" /></label>
         <label class="block text-sm">Mô tả <textarea v-model="newItem.description" :class="input" maxlength="2000" /></label>
         <label class="block text-sm">Hạn dự kiến <input v-model="newItem.date" :class="input" type="date" /></label>
+        <RoadmapLinkEditor v-model="newLink" :options="linkOptions" :loading="linksLoading" :error="linksError" />
         <label class="flex min-h-[44px] items-center gap-2 text-sm"><input v-model="newItem.everyone" type="checkbox" /> Giao cho cả lớp hiện tại</label>
         <fieldset v-if="!newItem.everyone">
           <legend class="text-sm">Học sinh được giao</legend>
@@ -346,22 +471,32 @@ function saveEvaluation(id: string) {
         <button :class="button" :disabled="busy || (!newItem.everyone && !newItem.students.length)">Lưu và giao mục</button>
         <button type="button" :class="button" :disabled="busy" class="ml-2" @click="startItem('')">Hủy</button>
       </form>
-      <div v-for="(item, index) in phaseItems(phase.public_id)" :key="item.public_id" class="space-y-2 rounded-lg border p-3 text-sm">
+      <div v-for="(item, index) in (collapsed.has(phase.public_id) ? [] : phaseItems(phase.public_id))" :key="item.public_id"
+        class="space-y-2 rounded-lg border p-3 text-sm"
+        @dragover="allowDrop($event, 'item', phase.public_id)" @drop="drop($event, 'item', index, phase.public_id)">
         <h4 class="break-words font-semibold">{{ item.title }} <span v-if="!item.is_active" class="rounded bg-slate-100 px-2 py-1 text-xs">Đã ẩn</span></h4>
         <p v-if="item.description" class="whitespace-pre-wrap text-slate-700">{{ item.description }}</p>
         <p v-if="item.expected_completion_date">Hạn dự kiến · <time :datetime="item.expected_completion_date">{{ item.expected_completion_date.split('-').reverse().join('/') }}</time></p>
+        <a v-if="item.link_kind === 'URL' && item.link_url" :href="item.link_url" target="_blank" rel="noopener noreferrer"
+          class="inline-flex min-h-[44px] items-center font-semibold text-blue-700">Mở tài liệu liên kết</a>
+        <button v-else-if="linkSection(item.link_kind)" type="button" class="min-h-[44px] font-semibold text-blue-700"
+          @click="followLink(item.link_kind)">{{ linkSection(item.link_kind)?.label }}</button>
         <template v-if="staff">
           <div class="flex flex-wrap gap-2">
             <button type="button" :class="button" :disabled="busy" @click="editItem(item)">Sửa mục học</button>
             <button type="button" :class="button" :disabled="busy" @click="duplicateItem(item)">Nhân bản</button>
+            <button type="button" :class="[button, 'text-red-700']" :disabled="busy" @click="askRemoval('item', item)">Xóa mục học</button>
             <button type="button" :class="button" :disabled="busy || index === 0" @click="moveItem(item, -1)">Chuyển mục lên</button>
             <button type="button" :class="button" :disabled="busy || index === phaseItems(phase.public_id).length - 1" @click="moveItem(item, 1)">Chuyển mục xuống</button>
+            <span v-if="phaseItems(phase.public_id).length > 1" draggable="true" class="hidden min-h-[44px] cursor-grab items-center px-2 font-semibold text-slate-600 sm:inline-flex"
+              @dragstart="startDrag($event, 'item', item.public_id, phase.public_id)" @dragend="drag = undefined">Kéo mục học</span>
             <button v-if="item.is_active" type="button" :class="button" :disabled="busy" :aria-expanded="opened === item.public_id" @click="openRoster(item.public_id)">Đánh giá học sinh</button>
           </div>
           <form v-if="editingItem === item.public_id" class="space-y-2 rounded-lg border p-3" @submit.prevent="updateItem(item)">
             <label class="block">Tên mục học <input v-model="itemDraft.title" :class="input" required minlength="2" maxlength="255" /></label>
             <label class="block">Mô tả <textarea v-model="itemDraft.description" :class="input" maxlength="2000" /></label>
             <label class="block">Hạn dự kiến <input v-model="itemDraft.date" :class="input" type="date" /></label>
+            <RoadmapLinkEditor v-model="editLink" :options="linkOptions" :loading="linksLoading" :error="linksError" />
             <label class="flex min-h-[44px] items-center gap-2"><input v-model="itemDraft.active" type="checkbox" /> Hiện với học sinh</label>
             <label class="flex min-h-[44px] items-center gap-2"><input v-model="itemDraft.syncRoster" type="checkbox" /> Sửa danh sách học sinh được giao</label>
             <fieldset v-if="itemDraft.syncRoster">
@@ -402,5 +537,15 @@ function saveEvaluation(id: string) {
         </template>
       </div>
     </article>
+    <dialog ref="confirmation" aria-labelledby="roadmap-remove-title" class="m-auto w-[calc(100%-2rem)] max-w-md space-y-3 rounded-2xl bg-white p-4 shadow-xl backdrop:bg-slate-900/50" @cancel="busy && $event.preventDefault()">
+      <h3 id="roadmap-remove-title" class="font-bold">Xác nhận xóa khỏi lộ trình</h3>
+      <p class="text-sm">
+        Xóa “{{ deletion?.title }}” sẽ xóa {{ deletion?.kind === 'phase' ? 'các mục học và đánh giá trong giai đoạn' : 'danh sách được giao và đánh giá của mục học' }}.
+      </p>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" :class="[button, 'bg-red-700 text-white']" :disabled="busy" @click="remove">Xác nhận xóa lộ trình</button>
+        <button type="button" :class="button" :disabled="busy" @click="confirmation?.close()">Hủy</button>
+      </div>
+    </dialog>
   </section>
 </template>

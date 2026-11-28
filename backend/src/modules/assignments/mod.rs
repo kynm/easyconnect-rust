@@ -52,6 +52,11 @@ pub fn router() -> Router<AppState> {
             get(publications::list_class_homework),
         )
         .route(
+            "/api/v1/classes/{class}/assignments/{publication}",
+            axum::routing::patch(publications::update_homework)
+                .delete(publications::detach_homework),
+        )
+        .route(
             "/api/v1/assignment-publications/{public_id}/submissions",
             get(publications::list_submissions),
         )

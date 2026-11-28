@@ -4,6 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::integrations::google_drive::objects::{StoredBinary, managed_binary, previewable};
 use crate::integrations::google_drive::{parse_http_range, validate_upload_magic_bytes};
 use crate::modules::auth::AuthContext;
+use crate::security::audit::record_audit;
 use crate::shared::{ApiResponse, is_valid_public_id, new_public_id};
 use axum::Router;
 use axum::body::Body;
@@ -14,7 +15,7 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, body::Bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +46,10 @@ pub fn storage_router() -> Router<AppState> {
         .route(
             "/api/v1/classes/{class_public_id}/resources/{res_pub}/file",
             get(class_resource_file),
+        )
+        .route(
+            "/api/v1/classes/{class_public_id}/resources/{res_pub}",
+            patch(update_published_resource),
         )
         .route("/api/v1/files", get(list_teacher_files))
         .route("/api/v1/files/upload", post(upload_teacher_file))
@@ -134,10 +139,12 @@ pub async fn create_resource(
         Some(
             sqlx::query_as::<_, FileMeta>(
                 "SELECT id, public_id, original_name, mime_type, file_size, stored_name
-                 FROM teacher_files WHERE public_id = ? AND teacher_id = ? AND deleted_at IS NULL LIMIT 1",
+                 FROM teacher_files WHERE public_id = ? AND teacher_id = ? AND deleted_at IS NULL
+                   AND (workspace_id IS NULL OR workspace_id = ?) LIMIT 1",
             )
             .bind(tf_pub)
             .bind(auth.user_id)
+            .bind(auth.active_workspace_id)
             .fetch_optional(&state.db)
             .await?
             .ok_or_else(|| AppError::NotFound("Không tìm thấy tệp của giáo viên.".to_string()))?,
@@ -361,18 +368,21 @@ pub async fn list_class_materials(
         public_id: String,
         title: String,
         description: Option<String>,
+        topic: Option<String>,
         file_name: String,
         mime_type: String,
         file_size_bytes: u64,
         file_public_id: Option<String>,
         has_file: bool,
+        can_edit: bool,
         published_at: chrono::DateTime<chrono::Utc>,
     }
 
     let resources = sqlx::query_as::<_, PubResRow>(
-        "SELECT r.public_id, r.title, r.description, r.file_name, r.mime_type, r.file_size_bytes,
+        "SELECT r.public_id, r.title, r.description, r.topic, r.file_name, r.mime_type, r.file_size_bytes,
                 tf.public_id AS file_public_id,
                 (tf.id IS NOT NULL OR (r.teacher_file_id IS NULL AND COALESCE(r.file_path, '') <> '')) AS has_file,
+                (? AND r.owner_teacher_id = ? AND (r.workspace_id IS NULL OR r.workspace_id <=> ?)) AS can_edit,
                 crp.published_at
          FROM class_resource_publications crp
          JOIN resources r ON r.id = crp.resource_id AND r.deleted_at IS NULL
@@ -380,6 +390,9 @@ pub async fn list_class_materials(
          WHERE crp.class_id = ?
          ORDER BY crp.is_pinned DESC, crp.published_at DESC",
     )
+    .bind(scope.staff)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
     .bind(scope.id)
     .fetch_all(&mut *conn)
     .await?;
@@ -391,6 +404,78 @@ pub async fn list_class_materials(
             "resources": resources
         }))),
     ))
+}
+
+#[derive(Deserialize)]
+struct ChangeResource {
+    title: String,
+    description: Option<String>,
+    topic: Option<String>,
+}
+
+async fn update_published_resource(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((class, resource)): Path<(String, String)>,
+    Json(payload): Json<ChangeResource>,
+) -> AppResult<Json<ApiResponse<()>>> {
+    auth.require_role("teacher")?;
+    let title = payload.title.trim();
+    if !(2..=200).contains(&title.chars().count())
+        || payload
+            .description
+            .as_ref()
+            .is_some_and(|value| value.trim().chars().count() > 1000)
+        || payload
+            .topic
+            .as_ref()
+            .is_some_and(|value| value.trim().chars().count() > 100)
+    {
+        return Err(AppError::Validation(
+            "Kiểm tra tiêu đề, mô tả và chủ đề tài liệu.".into(),
+        ));
+    }
+    let missing = || AppError::NotFound("Không tìm thấy tài liệu của bạn trong lớp.".into());
+    if !is_valid_public_id(&resource) {
+        return Err(missing());
+    }
+    let mut tx = state.db.begin().await?;
+    let scope = material_scope(&mut tx, &auth, &class, true).await?;
+    let id: u64 = sqlx::query_scalar(
+        "SELECT r.id FROM resources r JOIN class_resource_publications p ON p.resource_id = r.id
+         WHERE p.class_id = ? AND r.public_id = ? AND r.owner_teacher_id = ?
+           AND r.deleted_at IS NULL AND (r.workspace_id IS NULL OR r.workspace_id = ?) FOR UPDATE",
+    )
+    .bind(scope.id)
+    .bind(&resource)
+    .bind(auth.user_id)
+    .bind(auth.active_workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(missing)?;
+    sqlx::query(
+        "UPDATE resources SET title = ?, description = NULLIF(?, ''), topic = NULLIF(?, ''),
+                 updated_at = NOW() WHERE id = ?",
+    )
+    .bind(title)
+    .bind(payload.description.as_deref().map(str::trim))
+    .bind(payload.topic.as_deref().map(str::trim))
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    record_audit(
+        &state.db,
+        Some(auth.user_id),
+        "CLASS_RESOURCE_UPDATE",
+        Some("class"),
+        Some(scope.id),
+        json!({"resource_public_id":resource}),
+        None,
+        None,
+    )
+    .await;
+    Ok(Json(ApiResponse::ok(())))
 }
 
 #[derive(Deserialize)]
